@@ -38,7 +38,7 @@ Testnet-verified with real transactions (268 automated tests, including BIP 341 
 
 ### Next
 
-- PSBT interoperability testing against other wallets and signers
+- PSBT interoperability with hardware signers (Bitcoin Core is covered by `tests/regtest`)
 - Tracking revisions of the draft covenant BIPs as Bitcoin Inquisition updates them
 
 ## Positioning (Quick Comparison)

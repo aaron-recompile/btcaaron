@@ -63,3 +63,77 @@ def test_core_finalizes_btcaaron_signature(node, alice, n):
     done = node.rpc("finalizepsbt", psbt.to_base64())
     assert done["complete"]
     node.broadcast_and_confirm(done["hex"])
+
+
+def _desc(node, d):
+    return node.rpc("getdescriptorinfo", d)["descriptor"]
+
+
+def test_core_wallet_psbt_survives_btcaaron(node):
+    """Fields btcaaron does not model (BIP 32 paths, non-witness UTXO, output maps) are kept."""
+    from btcaaron.psbt import Psbt
+    dest = node.wallet("getnewaddress", "", "bech32m")
+    core = node.wallet("walletcreatefundedpsbt", [], [{dest: 0.001}], 0, {}, True)["psbt"]
+    again = Psbt.from_base64(core).to_base64()
+    assert node.rpc("decodepsbt", again) == node.rpc("decodepsbt", core)
+
+
+def test_two_output_psbt(node, alice):
+    """Every output gets its own map; Core rejected btcaaron PSBTs with 2+ outputs before."""
+    program = _program(alice, 3)
+    txid, vout, sats = node.fund(program.address, FUND)
+    psbt = (program.keypath().from_utxo(txid, vout, sats=sats)
+            .to(node.wallet("getnewaddress"), 20_000)
+            .to(program.address, SEND - 20_000)
+            .to_psbt())
+    assert len(node.rpc("decodepsbt", psbt.to_base64())["outputs"]) == 2
+    psbt.sign_with(alice, 0)
+    done = node.rpc("finalizepsbt", psbt.to_base64())
+    assert done["complete"]
+    node.broadcast_and_confirm(done["hex"])
+
+
+def test_core_signs_script_path(node):
+    """Core reads PSBT_IN_TAP_LEAF_SCRIPT from btcaaron and signs that leaf."""
+    a, b, c = (Key.generate("regtest") for _ in range(3))
+    program = (TapTree(internal_key=a, network="regtest")
+               .checksig(b, label="b").checksig(c, label="c")).build()
+    pubdesc = _desc(node, f"tr({a.xonly},{{pk({b.xonly}),pk({c.xonly})}})")
+    assert node.rpc("deriveaddresses", pubdesc)[0] == program.address
+    txid, vout, sats = node.fund(program.address, FUND)
+    psbt = (program.spend("b").from_utxo(txid, vout, sats=sats)
+            .to(node.wallet("getnewaddress"), SEND).to_psbt())
+    inp = node.rpc("decodepsbt", psbt.to_base64())["inputs"][0]
+    assert inp["taproot_scripts"][0]["script"] == program.leaf("b").script_hex
+    signed = node.rpc("descriptorprocesspsbt", psbt.to_base64(),
+                      [f"tr({a.xonly},{{pk({b.wif}),pk({c.xonly})}})"], "DEFAULT", True, True)
+    assert signed["complete"]
+    node.broadcast_and_confirm(signed["hex"])
+
+
+@pytest.mark.parametrize("tree", [False, True])
+def test_btcaaron_signs_core_psbt(node, tree):
+    """A PSBT created and updated by Core, key-path signed by btcaaron.
+
+    With a script tree the tweak must come from PSBT_IN_TAP_MERKLE_ROOT,
+    since nothing else in the PSBT tells btcaaron about the tree.
+    """
+    from btcaaron.psbt import Psbt
+    a, b, c = (Key.generate("regtest") for _ in range(3))
+    t = TapTree(internal_key=a, network="regtest")
+    if tree:
+        t.checksig(b, label="b").checksig(c, label="c")
+        pubdesc = _desc(node, f"tr({a.xonly},{{pk({b.xonly}),pk({c.xonly})}})")
+    else:
+        pubdesc = _desc(node, f"tr({a.xonly})")
+    program = t.build()
+    txid, vout, sats = node.fund(program.address, FUND)
+    core = node.rpc("createpsbt", [{"txid": txid, "vout": vout}],
+                    [{node.wallet("getnewaddress"): SEND / 1e8}])
+    core = node.rpc("utxoupdatepsbt", core, [pubdesc])
+    psbt = Psbt.from_base64(core)
+    assert (psbt.inputs[0].tap_merkle_root is not None) == tree
+    psbt.sign_with(a, 0)
+    done = node.rpc("finalizepsbt", psbt.to_base64())
+    assert done["complete"]
+    node.broadcast_and_confirm(done["hex"])

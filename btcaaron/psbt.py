@@ -23,7 +23,11 @@ PSBT_IN_TAP_LEAF_SCRIPT = 0x15
 PSBT_IN_TAP_INTERNAL_KEY = 0x17
 PSBT_IN_TAP_MERKLE_ROOT = 0x18
 
+PSBT_GLOBAL_VERSION = 0xFB
 PSBT_MAGIC = b"psbt\xff"
+
+# A map is an ordered list of (key, value) pairs; key[0] is the key type.
+KeyValue = Tuple[bytes, bytes]
 
 
 def _encode_varint(n: int) -> bytes:
@@ -101,6 +105,301 @@ def _read_key_value(data: bytes, offset: int) -> Tuple[Optional[Tuple[bytes, byt
     return (key, value), offset
 
 
+def _read_compact(data: bytes, offset: int) -> Tuple[int, int]:
+    """Compact size at offset -> (value, new_offset); raises on truncation."""
+    if offset >= len(data):
+        raise ValueError("Invalid PSBT: unexpected end of data")
+    b = data[offset]
+    width = {0xFD: 2, 0xFE: 4, 0xFF: 8}.get(b, 0)
+    if offset + 1 + width > len(data):
+        raise ValueError("Invalid PSBT: unexpected end of data")
+    if not width:
+        return b, offset + 1
+    return int.from_bytes(data[offset + 1: offset + 1 + width], "little"), offset + 1 + width
+
+
+def _read_map(data: bytes, offset: int) -> Tuple[List[KeyValue], int]:
+    """Read one key-value map up to its 0x00 separator. Rejects duplicates and truncation."""
+    pairs: List[KeyValue] = []
+    seen = set()
+    while True:
+        key_len, offset = _read_compact(data, offset)
+        if key_len == 0:
+            return pairs, offset
+        if offset + key_len > len(data):
+            raise ValueError("Invalid PSBT: key runs past end of data")
+        key = data[offset: offset + key_len]
+        offset += key_len
+        val_len, offset = _read_compact(data, offset)
+        if offset + val_len > len(data):
+            raise ValueError("Invalid PSBT: value runs past end of data")
+        value = data[offset: offset + val_len]
+        offset += val_len
+        if key in seen:
+            raise ValueError(f"Invalid PSBT: duplicate key {key.hex()}")
+        seen.add(key)
+        pairs.append((key, value))
+
+
+def _kv(key: bytes, value: bytes) -> bytes:
+    return _encode_varint(len(key)) + key + _encode_varint(len(value)) + value
+
+
+def _key_ok(key: bytes, sizes) -> bool:
+    return len(key) - 1 in sizes
+
+
+# Allowed key-data sizes (bytes after the type byte) and, where fixed, value sizes.
+_GLOBAL_KEYS = {0x00: {0}, 0x01: {78}, 0x02: {0}, 0x03: {0}, 0x04: {0}, 0x05: {0},
+                0x06: {0}, 0xFB: {0}}
+_INPUT_KEYS = {0x00: {0}, 0x01: {0}, 0x02: {33, 65}, 0x03: {0}, 0x04: {0}, 0x05: {0},
+               0x06: {33, 65}, 0x07: {0}, 0x08: {0}, 0x0E: {0}, 0x0F: {0}, 0x10: {0},
+               0x11: {0}, 0x12: {0}, 0x13: {0}, 0x14: {64}, 0x16: {32}, 0x17: {0}, 0x18: {0}}
+_OUTPUT_KEYS = {0x00: {0}, 0x01: {0}, 0x02: {33, 65}, 0x03: {0}, 0x04: {0}, 0x05: {0},
+                0x06: {0}, 0x07: {32}}
+_V2_ONLY = {"global": {0x02, 0x03, 0x04, 0x05, 0x06}, "input": {0x0E, 0x0F, 0x10, 0x11, 0x12},
+            "output": {0x03, 0x04}}
+
+
+def _check_map(pairs: List[KeyValue], table: dict, kind: str, version: int) -> None:
+    for key, value in pairs:
+        kt = key[0]
+        if version == 0 and kt in _V2_ONLY[kind]:
+            raise ValueError(f"Invalid PSBT: {kind} key 0x{kt:02x} is PSBTv2-only")
+        if version == 2 and kind == "global" and kt == 0x00:
+            raise ValueError("Invalid PSBT: PSBTv2 must not have an unsigned tx")
+        if kt in table and not _key_ok(key, table[kt]):
+            raise ValueError(f"Invalid PSBT: bad key length for {kind} key 0x{kt:02x}")
+        if kind == "input" and kt == 0x15 and (len(key) < 34 or (len(key) - 34) % 32):
+            raise ValueError("Invalid PSBT: bad control block in PSBT_IN_TAP_LEAF_SCRIPT")
+        if kind == "input" and kt in (0x13, 0x14) and len(value) not in (64, 65):
+            raise ValueError("Invalid PSBT: Taproot signature must be 64 or 65 bytes")
+        if kind in ("input", "output") and ((kind, kt) in (("input", 0x17), ("input", 0x18),
+                                                            ("output", 0x05))) and len(value) != 32:
+            raise ValueError(f"Invalid PSBT: {kind} key 0x{kt:02x} value must be 32 bytes")
+        if kind == "input" and kt == 0x11:
+            if len(value) != 4 or int.from_bytes(value, "little") < 500_000_000:
+                raise ValueError("Invalid PSBT: PSBT_IN_REQUIRED_TIME_LOCKTIME below 500000000")
+        if kind == "input" and kt == 0x12:
+            h = int.from_bytes(value, "little") if len(value) == 4 else -1
+            if not 0 < h < 500_000_000:
+                raise ValueError("Invalid PSBT: PSBT_IN_REQUIRED_HEIGHT_LOCKTIME out of range")
+
+
+def _global_version(pairs: List[KeyValue]) -> int:
+    for key, value in pairs:
+        if key == bytes([PSBT_GLOBAL_VERSION]):
+            if len(value) != 4:
+                raise ValueError("Invalid PSBT: PSBT_GLOBAL_VERSION must be 4 bytes")
+            return int.from_bytes(value, "little")
+    return 0
+
+
+def _split_maps(b64: str):
+    """Decode base64 and return (version, raw, global_pairs, offset)."""
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        raise ValueError("Invalid PSBT: not base64")
+    if not raw.startswith(PSBT_MAGIC):
+        raise ValueError("Invalid PSBT: bad magic")
+    pairs, offset = _read_map(raw, len(PSBT_MAGIC))
+    return _global_version(pairs), raw, pairs, offset
+
+
+def _parse_unsigned_tx(data: bytes) -> dict:
+    """Strict non-witness transaction parse (BIP 174 unsigned tx)."""
+    off = 4
+    n_in, off = _read_compact(data, off)
+    ins = []
+    for _ in range(n_in):
+        if off + 36 > len(data):
+            raise ValueError("Invalid PSBT: truncated unsigned tx")
+        txid = data[off: off + 32][::-1].hex()
+        vout = int.from_bytes(data[off + 32: off + 36], "little")
+        slen, off = _read_compact(data, off + 36)
+        if slen:
+            raise ValueError("Invalid PSBT: unsigned tx input has a scriptSig")
+        if off + 4 > len(data):
+            raise ValueError("Invalid PSBT: truncated unsigned tx")
+        ins.append((txid, vout, data[off: off + 4]))
+        off += 4
+    n_out, off = _read_compact(data, off)
+    outs = []
+    for _ in range(n_out):
+        if off + 8 > len(data):
+            raise ValueError("Invalid PSBT: truncated unsigned tx")
+        amount = int.from_bytes(data[off: off + 8], "little", signed=True)
+        slen, off = _read_compact(data, off + 8)
+        outs.append((amount, data[off: off + slen]))
+        off += slen
+    if off + 4 != len(data):
+        raise ValueError("Invalid PSBT: unsigned tx is not in non-witness serialization")
+    return {"version": data[:4], "inputs": ins, "outputs": outs, "locktime": data[off:]}
+
+
+def _bu_tx(parsed: dict):
+    from bitcoinutils.transactions import Transaction, TxInput, TxOutput
+    from bitcoinutils.script import Script
+    txins = [TxInput(t, v, sequence=seq) for t, v, seq in parsed["inputs"]]
+    txouts = [TxOutput(a, Script.from_raw(spk.hex()) if spk else Script([])) for a, spk in parsed["outputs"]]
+    tx = Transaction(txins, txouts, locktime=parsed["locktime"], version=parsed["version"],
+                     has_segwit=True)
+    return tx
+
+
+def _decode_witness(value: bytes) -> List[bytes]:
+    n, off = _read_compact(value, 0)
+    stack = []
+    for _ in range(n):
+        ln, off = _read_compact(value, off)
+        stack.append(value[off: off + ln])
+        off += ln
+    return stack
+
+
+def _apply_input_pair(inp: "PsbtInput", key: bytes, value: bytes) -> bool:
+    """Interpret a Taproot/witness input pair btcaaron models; False = keep as raw."""
+    kt = key[0]
+    if len(key) == 1 and kt == PSBT_IN_WITNESS_UTXO:
+        amt = struct.unpack_from("<q", value, 0)[0]
+        script_len, off = _read_compact(value, 8)
+        inp.witness_utxo = (amt, value[off: off + script_len])
+    elif len(key) == 1 and kt == PSBT_IN_TAP_INTERNAL_KEY:
+        inp.tap_internal_key = value
+    elif len(key) == 1 and kt == PSBT_IN_TAP_MERKLE_ROOT:
+        inp.tap_merkle_root = value
+    elif len(key) == 1 and kt == PSBT_IN_TAP_KEY_SIG:
+        inp.tap_key_sig = value
+    elif len(key) == 1 and kt == PSBT_IN_FINAL_SCRIPTWITNESS:
+        inp.final_script_witness = _decode_witness(value)
+    elif kt == PSBT_IN_TAP_LEAF_SCRIPT and inp.tap_leaf_script is None:
+        # Value is <script> <leaf version>; extra leaves stay in .unknown.
+        inp.tap_leaf_script = (value[:-1], key[1:])
+    elif kt == PSBT_IN_TAP_SCRIPT_SIG:
+        inp.tap_script_sigs[(key[1:33], key[33:65])] = value
+    else:
+        return False
+    return True
+
+
+def _encode_input_pairs(inp: "PsbtInput") -> List[bytes]:
+    parts = []
+    if inp.witness_utxo:
+        amt, spk = inp.witness_utxo
+        parts.append(_kv(bytes([PSBT_IN_WITNESS_UTXO]),
+                         struct.pack("<q", amt) + _encode_varint(len(spk)) + spk))
+    if inp.tap_internal_key:
+        parts.append(_kv(bytes([PSBT_IN_TAP_INTERNAL_KEY]), inp.tap_internal_key))
+    if inp.tap_merkle_root is not None and len(inp.tap_merkle_root) == 32:
+        parts.append(_kv(bytes([PSBT_IN_TAP_MERKLE_ROOT]), inp.tap_merkle_root))
+    if inp.tap_leaf_script:
+        script, cb = inp.tap_leaf_script
+        # BIP 371 value: script followed by the leaf version (from the control block).
+        parts.append(_kv(bytes([PSBT_IN_TAP_LEAF_SCRIPT]) + cb, script + bytes([cb[0] & 0xFE])))
+    if inp.tap_key_sig:
+        parts.append(_kv(bytes([PSBT_IN_TAP_KEY_SIG]), inp.tap_key_sig))
+    for (pk, lh), sig in inp.tap_script_sigs.items():
+        parts.append(_kv(bytes([PSBT_IN_TAP_SCRIPT_SIG]) + pk + lh, sig))
+    if inp.final_script_witness:
+        val = _encode_varint(len(inp.final_script_witness))
+        for item in inp.final_script_witness:
+            val += _encode_varint(len(item)) + item
+        parts.append(_kv(bytes([PSBT_IN_FINAL_SCRIPTWITNESS]), val))
+    parts.extend(_kv(k, v) for k, v in inp.unknown)
+    return parts
+
+
+
+def _leaf_scripts(inp: "PsbtInput") -> List[Tuple[bytes, bytes]]:
+    """All (script, control_block) leaves on an input: the modeled one, then raw extras."""
+    leaves = [inp.tap_leaf_script] if inp.tap_leaf_script else []
+    leaves += [(v[:-1], k[1:]) for k, v in inp.unknown if k[0] == PSBT_IN_TAP_LEAF_SCRIPT]
+    return leaves
+
+
+def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
+                keypath: Optional[bool]) -> None:
+    """
+    Taproot-sign one input. keypath=None picks the path: a leaf whose script
+    contains the key is signed by script path; otherwise the key must be the
+    internal key and the key path is signed (tweaked with PSBT_IN_TAP_MERKLE_ROOT).
+    """
+    from bitcoinutils.script import Script
+    from .tree import tapmath
+
+    psbtin = inputs[index]
+    if not psbtin.witness_utxo:
+        raise ValueError(f"Missing witness UTXO for input {index}")
+    script_pub_keys, amounts = [], []
+    for inp in inputs:
+        if not inp.witness_utxo:
+            raise ValueError("Taproot signing needs the witness UTXO of every input")
+        amt, spk = inp.witness_utxo
+        amounts.append(amt)
+        try:
+            script_pub_keys.append(Script.from_raw(spk.hex(), has_segwit=True))
+        except Exception:
+            script_pub_keys.append(Script([spk.hex()]))
+
+    xonly = bytes.fromhex(key.xonly)
+    leaves = [l for l in _leaf_scripts(psbtin) if b"\x20" + xonly in l[0]]
+    if keypath is None:
+        keypath = not leaves
+    if not keypath:
+        if not leaves:
+            raise ValueError(f"Key {key.xonly[:16]}... is not in any leaf script of input {index}")
+        script_bytes, control_block = leaves[0]
+        if psbtin._tapleaf_script_obj is not None and psbtin.tap_leaf_script == leaves[0]:
+            tapleaf = psbtin._tapleaf_script_obj
+        else:
+            tapleaf = Script.from_raw(script_bytes.hex(), has_segwit=True)
+        sig = key._internal.sign_taproot_input(
+            tx, index, script_pub_keys, amounts,
+            script_path=True, tapleaf_script=tapleaf, tweak=False)
+        leaf_hash = tapmath.tapleaf_hash(script_bytes, control_block[0] & 0xFE)
+        psbtin.tap_script_sigs[(xonly, leaf_hash)] = sig if isinstance(sig, bytes) else bytes.fromhex(sig)
+        return
+    if psbtin.tap_internal_key and psbtin.tap_internal_key != xonly:
+        raise ValueError(f"Key {key.xonly[:16]}... is not the internal key of input {index}")
+    scripts_for_tweak = (getattr(psbtin, '_tapleaf_scripts_for_tweak', None)
+                         or psbtin.tap_merkle_root or [])
+    sig = key._internal.sign_taproot_input(
+        tx, index, script_pub_keys, amounts,
+        script_path=False, tapleaf_scripts=scripts_for_tweak)
+    psbtin.tap_key_sig = sig if isinstance(sig, bytes) else bytes.fromhex(sig)
+
+
+def _final_witness(inp: "PsbtInput", index: int) -> List[bytes]:
+    """Witness for a signed Taproot input (key path, or the first signed leaf)."""
+    from .tree import tapmath
+    if inp.tap_key_sig:
+        return [inp.tap_key_sig]
+    for script_bytes, control_block in _leaf_scripts(inp):
+        leaf_hash = tapmath.tapleaf_hash(script_bytes, control_block[0] & 0xFE)
+        sigs_by_pk = {pk: sig for (pk, lh), sig in inp.tap_script_sigs.items() if lh == leaf_hash}
+        if not sigs_by_pk:
+            continue
+        # For MULTISIG: witness order = last pubkey's sig first (CHECKSIGADD LIFO)
+        pubkey_order = _tapscript_pubkey_order(script_bytes)
+        if pubkey_order:
+            sigs = [sigs_by_pk[pk] for pk in reversed(pubkey_order) if pk in sigs_by_pk]
+        else:
+            sigs = list(sigs_by_pk.values())
+        return sigs + [script_bytes, control_block]
+    raise ValueError(f"Cannot finalize input {index}: missing signature")
+
+
+def decode_psbt(b64: str):
+    """Parse a PSBT of either version; returns Psbt (v0) or PsbtV2."""
+    version = _split_maps(b64)[0]
+    if version == 0:
+        return Psbt.from_base64(b64)
+    if version == 2:
+        return PsbtV2.from_base64(b64)
+    raise ValueError(f"Invalid PSBT: unsupported version {version}")
+
+
 class PsbtInput:
     """Per-input PSBT data (Taproot)."""
 
@@ -112,8 +411,18 @@ class PsbtInput:
         self.tap_key_sig: Optional[bytes] = None
         self.tap_script_sigs: Dict[Tuple[bytes, bytes], bytes] = {}  # (xonly_pubkey, leaf_hash): sig
         self.final_script_witness: Optional[List[bytes]] = None
+        # Pairs btcaaron does not interpret (BIP 32 paths, non-witness UTXO, ...),
+        # kept in order and written back unchanged.
+        self.unknown: List[KeyValue] = []
         # For signing: store script object when from SpendBuilder (avoids re-parse)
         self._tapleaf_script_obj = None
+
+
+class PsbtOutput:
+    """Per-output PSBT data. Output fields are passed through unchanged."""
+
+    def __init__(self):
+        self.unknown: List[KeyValue] = []
 
 
 class Psbt:
@@ -131,189 +440,63 @@ class Psbt:
     def __init__(self, tx):
         self.tx = tx
         self.inputs: List[PsbtInput] = [PsbtInput() for _ in tx.inputs]
+        self.outputs: List[PsbtOutput] = [PsbtOutput() for _ in tx.outputs]
+        self.unknown_global: List[KeyValue] = []
 
     @classmethod
     def from_base64(cls, b64: str) -> "Psbt":
-        """Decode PSBT from base64 string."""
-        raw = base64.b64decode(b64)
-        if not raw.startswith(PSBT_MAGIC):
-            raise ValueError("Invalid PSBT: bad magic")
-        offset = len(PSBT_MAGIC)
-
-        unsigned_tx_bytes = None
-        while offset < len(raw):
-            kv, offset = _read_key_value(raw, offset)
-            if kv is None:
-                break
-            key, value = kv
-            if len(key) == 1 and key[0] == PSBT_GLOBAL_UNSIGNED_TX:
-                unsigned_tx_bytes = value
-                # Don't break: continue to consume the map separator (0x00)
-
-        if unsigned_tx_bytes is None:
+        """Decode a PSBTv0 from base64 (BIP 174). Fields btcaaron does not use are kept."""
+        version, raw, gpairs, offset = _split_maps(b64)
+        if version != 0:
+            raise ValueError(f"Invalid PSBT: version {version}, expected 0 (use PsbtV2)")
+        _check_map(gpairs, _GLOBAL_KEYS, "global", 0)
+        unsigned = [v for k, v in gpairs if k == bytes([PSBT_GLOBAL_UNSIGNED_TX])]
+        if not unsigned:
             raise ValueError("Invalid PSBT: missing unsigned tx")
+        parsed = _parse_unsigned_tx(unsigned[0])
+        psbt = cls(_bu_tx(parsed))
+        psbt.unknown_global = [(k, v) for k, v in gpairs if k != bytes([PSBT_GLOBAL_UNSIGNED_TX])]
 
-        from bitcoinutils.transactions import Transaction
-        tx = Transaction.from_raw(unsigned_tx_bytes.hex())
-        psbt = cls(tx)
-
-        # Input maps (one per input)
-        for i in range(len(tx.inputs)):
-            while offset < len(raw):
-                kv, offset = _read_key_value(raw, offset)
-                if kv is None:
-                    break
-                key, value = kv
-                if len(key) == 1:
-                    kt = key[0]
-                    if kt == PSBT_IN_WITNESS_UTXO:
-                        amt = struct.unpack_from("<q", value, 0)[0]
-                        script_len, n = _decode_varint(value, 8)
-                        spk = value[8 + n : 8 + n + script_len]
-                        psbt.inputs[i].witness_utxo = (amt, spk)
-                    elif kt == PSBT_IN_TAP_INTERNAL_KEY:
-                        psbt.inputs[i].tap_internal_key = value[:32]
-                    elif kt == PSBT_IN_TAP_MERKLE_ROOT:
-                        psbt.inputs[i].tap_merkle_root = value[:32]
-                    elif kt == PSBT_IN_TAP_KEY_SIG:
-                        psbt.inputs[i].tap_key_sig = value
-                    elif kt == PSBT_IN_FINAL_SCRIPTWITNESS:
-                        stack = []
-                        off = 0
-                        n_items, nn = _decode_varint(value, off)
-                        off += nn
-                        for _ in range(n_items):
-                            item_len, nn = _decode_varint(value, off)
-                            off += nn
-                            stack.append(value[off : off + item_len])
-                            off += item_len
-                        psbt.inputs[i].final_script_witness = stack
-                elif len(key) >= 33 and key[0] == PSBT_IN_TAP_LEAF_SCRIPT:
-                    cb = key[1:]
-                    leaf_ver = value[0]
-                    script_len, n = _decode_varint(value, 1)
-                    script = value[1 + n : 1 + n + script_len]
-                    psbt.inputs[i].tap_leaf_script = (script, cb)
-                elif len(key) == 65 and key[0] == PSBT_IN_TAP_SCRIPT_SIG:
-                    pk, lh = key[1:33], key[33:65]
-                    psbt.inputs[i].tap_script_sigs[(pk, lh)] = value
-
+        for inp in psbt.inputs:
+            pairs, offset = _read_map(raw, offset)
+            _check_map(pairs, _INPUT_KEYS, "input", 0)
+            inp.unknown = [(k, v) for k, v in pairs if not _apply_input_pair(inp, k, v)]
+        for out in psbt.outputs:
+            pairs, offset = _read_map(raw, offset)
+            _check_map(pairs, _OUTPUT_KEYS, "output", 0)
+            out.unknown = pairs
+        if offset != len(raw):
+            raise ValueError("Invalid PSBT: trailing data")
         return psbt
 
     def to_base64(self) -> str:
         """Encode PSBT to base64."""
-        parts = [PSBT_MAGIC]
         unsigned = self.tx.to_bytes(False)
-        parts.append(_encode_varint(1) + bytes([PSBT_GLOBAL_UNSIGNED_TX]) + _encode_varint(len(unsigned)) + unsigned)
+        parts = [PSBT_MAGIC, _kv(bytes([PSBT_GLOBAL_UNSIGNED_TX]), unsigned)]
+        parts.extend(_kv(k, v) for k, v in self.unknown_global)
         parts.append(b"\x00")
-
         for inp in self.inputs:
-            if inp.witness_utxo:
-                amt, spk = inp.witness_utxo
-                val = struct.pack("<q", amt) + _encode_varint(len(spk)) + spk
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_WITNESS_UTXO]) + _encode_varint(len(val)) + val)
-            if inp.tap_internal_key:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_TAP_INTERNAL_KEY]) + _encode_varint(32) + inp.tap_internal_key)
-            if inp.tap_merkle_root is not None and len(inp.tap_merkle_root) == 32:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_TAP_MERKLE_ROOT]) + _encode_varint(32) + inp.tap_merkle_root)
-            if inp.tap_leaf_script:
-                script, cb = inp.tap_leaf_script
-                key = bytes([PSBT_IN_TAP_LEAF_SCRIPT]) + cb
-                val = bytes([0xC0]) + _encode_varint(len(script)) + script
-                parts.append(_encode_varint(len(key)) + key + _encode_varint(len(val)) + val)
-            if inp.tap_key_sig:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_TAP_KEY_SIG]) + _encode_varint(len(inp.tap_key_sig)) + inp.tap_key_sig)
-            for (pk, lh), sig in inp.tap_script_sigs.items():
-                key = bytes([PSBT_IN_TAP_SCRIPT_SIG]) + pk + lh
-                parts.append(_encode_varint(len(key)) + key + _encode_varint(len(sig)) + sig)
-            if inp.final_script_witness:
-                val = _encode_varint(len(inp.final_script_witness))
-                for item in inp.final_script_witness:
-                    val += _encode_varint(len(item)) + item
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_FINAL_SCRIPTWITNESS]) + _encode_varint(len(val)) + val)
+            parts.extend(_encode_input_pairs(inp))
             parts.append(b"\x00")
-
-        parts.append(b"\x00")
+        outputs = self.outputs + [PsbtOutput() for _ in range(len(self.tx.outputs) - len(self.outputs))]
+        for out in outputs[:len(self.tx.outputs)]:
+            parts.extend(_kv(k, v) for k, v in out.unknown)
+            parts.append(b"\x00")
         return base64.b64encode(b"".join(parts)).decode("ascii")
 
-    def sign_with(self, key: "Key", input_index: int = 0) -> None:
-        """Add Taproot signature for input."""
-        psbtin = self.inputs[input_index]
-        if not psbtin.witness_utxo:
-            raise ValueError(f"Missing witness UTXO for input {input_index}")
-
-        script_pub_keys = []
-        amounts = []
-        for inp in self.inputs:
-            amt, spk = inp.witness_utxo
-            amounts.append(amt)
-            try:
-                from bitcoinutils.script import Script
-                spk_obj = Script.from_raw(spk.hex(), has_segwit=True)
-            except Exception:
-                from bitcoinutils.script import Script
-                spk_obj = Script([spk.hex()])  # fallback
-            script_pub_keys.append(spk_obj)
-
-        if psbtin.tap_leaf_script:
-            script_bytes, _ = psbtin.tap_leaf_script
-            if psbtin._tapleaf_script_obj is not None:
-                tapleaf = psbtin._tapleaf_script_obj
-            else:
-                from bitcoinutils.script import Script
-                tapleaf = Script.from_raw(script_bytes.hex(), has_segwit=True)
-            sig = key._internal.sign_taproot_input(
-                self.tx, input_index, script_pub_keys, amounts,
-                script_path=True, tapleaf_script=tapleaf, tweak=False
-            )
-            from .tree import tapmath
-            leaf_hash = tapmath.tapleaf_hash(script_bytes)
-            pk = bytes.fromhex(key.xonly)
-            sig_bytes = sig if isinstance(sig, bytes) else (bytes.fromhex(sig) if isinstance(sig, str) else sig)
-            if hasattr(sig_bytes, '__iter__') and not isinstance(sig_bytes, (bytes, str)):
-                sig_bytes = bytes(sig_bytes)
-            psbtin.tap_script_sigs[(pk, leaf_hash)] = sig_bytes
-        else:
-            scripts_for_tweak = getattr(psbtin, '_tapleaf_scripts_for_tweak', None) or []
-            sig = key._internal.sign_taproot_input(
-                self.tx, input_index, script_pub_keys, amounts,
-                script_path=False, tapleaf_scripts=scripts_for_tweak
-            )
-            sig_bytes = sig if isinstance(sig, bytes) else bytes.fromhex(sig)
-            psbtin.tap_key_sig = sig_bytes
+    def sign_with(self, key: "Key", input_index: int = 0, *, keypath: Optional[bool] = None) -> None:
+        """Add a Taproot signature for an input (see _sign_input for path selection)."""
+        _sign_input(self.inputs, self.tx, key, input_index, keypath)
 
     def finalize(self) -> None:
         """Build final witnesses."""
         from bitcoinutils.transactions import TxWitnessInput
 
-        # Ensure witness list length matches inputs
         while len(self.tx.witnesses) < len(self.tx.inputs):
             self.tx.witnesses.append(TxWitnessInput([]))
-
         for i, inp in enumerate(self.inputs):
-            if inp.tap_key_sig:
-                sig_hex = inp.tap_key_sig.hex() if isinstance(inp.tap_key_sig, bytes) else inp.tap_key_sig
-                self.tx.witnesses[i] = TxWitnessInput([sig_hex])
-            elif inp.tap_leaf_script and inp.tap_script_sigs:
-                script_bytes, control_block = inp.tap_leaf_script
-                from .tree import tapmath
-                leaf_hash = tapmath.tapleaf_hash(script_bytes)
-                sigs_by_pk = {}
-                for (pk, lh), sig in inp.tap_script_sigs.items():
-                    if lh == leaf_hash:
-                        pk_bytes = pk if isinstance(pk, bytes) else bytes.fromhex(pk)
-                        sigs_by_pk[pk_bytes] = sig.hex() if isinstance(sig, bytes) else sig
-                # For MULTISIG: witness order = last pubkey's sig first (CHECKSIGADD LIFO)
-                pubkey_order = _tapscript_pubkey_order(script_bytes)
-                if pubkey_order:
-                    sigs = [sigs_by_pk[pk] for pk in reversed(pubkey_order) if pk in sigs_by_pk]
-                else:
-                    sigs = list(sigs_by_pk.values())
-                witness_stack = sigs + [script_bytes.hex(), control_block.hex()]
-                inp.final_script_witness = [bytes.fromhex(x) if isinstance(x, str) else x for x in witness_stack]
-                self.tx.witnesses[i] = TxWitnessInput([s.hex() if isinstance(s, bytes) else s for s in witness_stack])
-            else:
-                raise ValueError(f"Cannot finalize input {i}: missing signature")
+            inp.final_script_witness = _final_witness(inp, i)
+            self.tx.witnesses[i] = TxWitnessInput([w.hex() for w in inp.final_script_witness])
 
     def extract_transaction(self):
         """Return the finalized transaction."""
@@ -355,6 +538,7 @@ class PsbtV2Input(PsbtInput):
         self.previous_txid: Optional[bytes] = None
         self.output_index: Optional[int] = None
         self.sequence: int = 0xFFFFFFFF
+        self._write_sequence = True  # False when parsed without PSBT_IN_SEQUENCE
 
 
 class PsbtV2Output:
@@ -363,6 +547,7 @@ class PsbtV2Output:
     def __init__(self):
         self.amount: int = 0
         self.script_pubkey: bytes = b""
+        self.unknown: List[KeyValue] = []
 
 
 class PsbtV2:
@@ -392,8 +577,10 @@ class PsbtV2:
     def __init__(self):
         self.tx_version: int = 2
         self.fallback_locktime: int = 0
+        self._write_fallback = True  # False when parsed without PSBT_GLOBAL_FALLBACK_LOCKTIME
         self.inputs: List[PsbtV2Input] = []
         self.outputs: List[PsbtV2Output] = []
+        self.unknown_global: List[KeyValue] = []
 
     def add_input(
         self,
@@ -467,6 +654,7 @@ class PsbtV2:
             v2in.tap_key_sig = inp.tap_key_sig
             v2in.tap_script_sigs = dict(inp.tap_script_sigs)
             v2in.final_script_witness = inp.final_script_witness
+            v2in.unknown = list(inp.unknown)
             v2in._tapleaf_script_obj = inp._tapleaf_script_obj
             if hasattr(inp, '_tapleaf_scripts_for_tweak'):
                 v2in._tapleaf_scripts_for_tweak = inp._tapleaf_scripts_for_tweak
@@ -492,139 +680,94 @@ class PsbtV2:
 
     @classmethod
     def from_base64(cls, b64: str) -> "PsbtV2":
-        """Decode PSBT v2 from base64."""
-        raw = base64.b64decode(b64)
-        if not raw.startswith(PSBT_MAGIC):
-            raise ValueError("Invalid PSBT: bad magic")
-        offset = len(PSBT_MAGIC)
+        """Decode a PSBTv2 (BIP 370) from base64. Fields btcaaron does not use are kept."""
+        version, raw, gpairs, offset = _split_maps(b64)
+        if version != 2:
+            raise ValueError(f"Invalid PSBT: version {version}, expected 2 (use Psbt)")
+        _check_map(gpairs, _GLOBAL_KEYS, "global", 2)
+        g = {k[0]: v for k, v in gpairs if len(k) == 1}
+        for kt, name in ((PSBT_GLOBAL_TX_VERSION, "PSBT_GLOBAL_TX_VERSION"),
+                         (PSBT_GLOBAL_INPUT_COUNT, "PSBT_GLOBAL_INPUT_COUNT"),
+                         (PSBT_GLOBAL_OUTPUT_COUNT, "PSBT_GLOBAL_OUTPUT_COUNT")):
+            if kt not in g:
+                raise ValueError(f"Invalid PSBT v2: missing {name}")
         v2 = cls()
-        tx_version = fallback_locktime = input_count = output_count = None
-        while offset < len(raw):
-            kv, offset = _read_key_value(raw, offset)
-            if kv is None:
-                break
-            key, value = kv
-            if len(key) == 1:
-                kt = key[0]
-                if kt == PSBT_GLOBAL_TX_VERSION:
-                    tx_version = struct.unpack("<I", value)[0]
-                elif kt == PSBT_GLOBAL_FALLBACK_LOCKTIME:
-                    fallback_locktime = struct.unpack("<I", value)[0]
-                elif kt == PSBT_GLOBAL_INPUT_COUNT:
-                    input_count, _ = _decode_varint(value, 0)
-                elif kt == PSBT_GLOBAL_OUTPUT_COUNT:
-                    output_count, _ = _decode_varint(value, 0)
-        if tx_version is not None:
-            v2.tx_version = tx_version
-        if fallback_locktime is not None:
-            v2.fallback_locktime = fallback_locktime
-        if input_count is None or output_count is None:
-            raise ValueError("Invalid PSBT v2: missing input/output count")
-        for _ in range(input_count):
+        v2.tx_version = struct.unpack("<I", g[PSBT_GLOBAL_TX_VERSION])[0]
+        v2._write_fallback = PSBT_GLOBAL_FALLBACK_LOCKTIME in g
+        if v2._write_fallback:
+            v2.fallback_locktime = struct.unpack("<I", g[PSBT_GLOBAL_FALLBACK_LOCKTIME])[0]
+        n_in = _read_compact(g[PSBT_GLOBAL_INPUT_COUNT], 0)[0]
+        n_out = _read_compact(g[PSBT_GLOBAL_OUTPUT_COUNT], 0)[0]
+        modeled = {PSBT_GLOBAL_VERSION, PSBT_GLOBAL_TX_VERSION, PSBT_GLOBAL_FALLBACK_LOCKTIME,
+                   PSBT_GLOBAL_INPUT_COUNT, PSBT_GLOBAL_OUTPUT_COUNT}
+        v2.unknown_global = [(k, v) for k, v in gpairs if not (len(k) == 1 and k[0] in modeled)]
+
+        for _ in range(n_in):
+            pairs, offset = _read_map(raw, offset)
+            _check_map(pairs, _INPUT_KEYS, "input", 2)
             inp = PsbtV2Input()
-            while offset < len(raw):
-                kv, offset = _read_key_value(raw, offset)
-                if kv is None:
-                    break
-                key, value = kv
-                if len(key) == 1:
-                    kt = key[0]
-                    if kt == PSBT_IN_PREVIOUS_TXID:
-                        inp.previous_txid = value[:32]
-                    elif kt == PSBT_IN_OUTPUT_INDEX:
-                        inp.output_index = struct.unpack("<I", value)[0]
-                    elif kt == PSBT_IN_SEQUENCE:
-                        inp.sequence = struct.unpack("<I", value)[0]
-                    elif kt == PSBT_IN_WITNESS_UTXO:
-                        amt = struct.unpack_from("<q", value, 0)[0]
-                        script_len, n = _decode_varint(value, 8)
-                        spk = value[8 + n : 8 + n + script_len]
-                        inp.witness_utxo = (amt, spk)
-                    elif kt == PSBT_IN_TAP_INTERNAL_KEY:
-                        inp.tap_internal_key = value[:32]
-                    elif kt == PSBT_IN_TAP_MERKLE_ROOT:
-                        inp.tap_merkle_root = value[:32]
-                    elif kt == PSBT_IN_TAP_KEY_SIG:
-                        inp.tap_key_sig = value
-                    elif kt == PSBT_IN_FINAL_SCRIPTWITNESS:
-                        stack = []
-                        off = 0
-                        n_items, nn = _decode_varint(value, off)
-                        off += nn
-                        for _ in range(n_items):
-                            item_len, nn = _decode_varint(value, off)
-                            off += nn
-                            stack.append(value[off : off + item_len])
-                            off += item_len
-                        inp.final_script_witness = stack
-                elif len(key) >= 33 and key[0] == PSBT_IN_TAP_LEAF_SCRIPT:
-                    cb = key[1:]
-                    script_len, n = _decode_varint(value, 1)
-                    script = value[1 + n : 1 + n + script_len]
-                    inp.tap_leaf_script = (script, cb)
-                elif len(key) == 65 and key[0] == PSBT_IN_TAP_SCRIPT_SIG:
-                    pk, lh = key[1:33], key[33:65]
-                    inp.tap_script_sigs[(pk, lh)] = value
+            inp._write_sequence = False
+            rest = []
+            for k, v in pairs:
+                if len(k) == 1 and k[0] == PSBT_IN_PREVIOUS_TXID:
+                    inp.previous_txid = v[::-1]  # stored in display order
+                elif len(k) == 1 and k[0] == PSBT_IN_OUTPUT_INDEX:
+                    inp.output_index = struct.unpack("<I", v)[0]
+                elif len(k) == 1 and k[0] == PSBT_IN_SEQUENCE:
+                    inp.sequence = struct.unpack("<I", v)[0]
+                    inp._write_sequence = True
+                elif not _apply_input_pair(inp, k, v):
+                    rest.append((k, v))
+            if inp.previous_txid is None or inp.output_index is None:
+                raise ValueError("Invalid PSBT v2: input missing PSBT_IN_PREVIOUS_TXID or PSBT_IN_OUTPUT_INDEX")
+            inp.unknown = rest
             v2.inputs.append(inp)
-        for _ in range(output_count):
+        for _ in range(n_out):
+            pairs, offset = _read_map(raw, offset)
+            _check_map(pairs, _OUTPUT_KEYS, "output", 2)
             out = PsbtV2Output()
-            while offset < len(raw):
-                kv, offset = _read_key_value(raw, offset)
-                if kv is None:
-                    break
-                key, value = kv
-                if len(key) == 1:
-                    kt = key[0]
-                    if kt == PSBT_OUT_AMOUNT:
-                        out.amount = struct.unpack("<q", value)[0]
-                    elif kt == PSBT_OUT_SCRIPT:
-                        out.script_pubkey = value
+            amount = script = None
+            for k, v in pairs:
+                if len(k) == 1 and k[0] == PSBT_OUT_AMOUNT:
+                    amount = struct.unpack("<q", v)[0]
+                elif len(k) == 1 and k[0] == PSBT_OUT_SCRIPT:
+                    script = v
+                else:
+                    out.unknown.append((k, v))
+            if amount is None or script is None:
+                raise ValueError("Invalid PSBT v2: output missing PSBT_OUT_AMOUNT or PSBT_OUT_SCRIPT")
+            out.amount, out.script_pubkey = amount, script
             v2.outputs.append(out)
+        if offset != len(raw):
+            raise ValueError("Invalid PSBT: trailing data")
         return v2
 
     def to_base64(self) -> str:
         """Encode PSBT v2 to base64."""
-        parts = [PSBT_MAGIC]
-        parts.append(_encode_varint(1) + bytes([PSBT_GLOBAL_TX_VERSION]) + _encode_varint(4) + struct.pack("<I", int(self.tx_version or 2)))
-        parts.append(_encode_varint(1) + bytes([PSBT_GLOBAL_FALLBACK_LOCKTIME]) + _encode_varint(4) + struct.pack("<I", int(self.fallback_locktime)))
-        inp_count_enc = _encode_varint(len(self.inputs))
-        out_count_enc = _encode_varint(len(self.outputs))
-        parts.append(_encode_varint(1) + bytes([PSBT_GLOBAL_INPUT_COUNT]) + _encode_varint(len(inp_count_enc)) + inp_count_enc)
-        parts.append(_encode_varint(1) + bytes([PSBT_GLOBAL_OUTPUT_COUNT]) + _encode_varint(len(out_count_enc)) + out_count_enc)
+        parts = [PSBT_MAGIC,
+                 _kv(bytes([PSBT_GLOBAL_TX_VERSION]), struct.pack("<I", int(self.tx_version or 2)))]
+        if self._write_fallback:
+            parts.append(_kv(bytes([PSBT_GLOBAL_FALLBACK_LOCKTIME]),
+                             struct.pack("<I", int(self.fallback_locktime))))
+        parts += [_kv(bytes([PSBT_GLOBAL_INPUT_COUNT]), _encode_varint(len(self.inputs))),
+                 _kv(bytes([PSBT_GLOBAL_OUTPUT_COUNT]), _encode_varint(len(self.outputs))),
+                 _kv(bytes([PSBT_GLOBAL_VERSION]), struct.pack("<I", 2))]
+        parts.extend(_kv(k, v) for k, v in self.unknown_global)
         parts.append(b"\x00")
         for inp in self.inputs:
             if inp.previous_txid:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_PREVIOUS_TXID]) + _encode_varint(32) + inp.previous_txid)
+                # BIP 370: standard (serialized) byte order, not display order.
+                parts.append(_kv(bytes([PSBT_IN_PREVIOUS_TXID]), inp.previous_txid[::-1]))
             if inp.output_index is not None:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_OUTPUT_INDEX]) + _encode_varint(4) + struct.pack("<I", inp.output_index))
-            parts.append(_encode_varint(1) + bytes([PSBT_IN_SEQUENCE]) + _encode_varint(4) + struct.pack("<I", inp.sequence))
-            if inp.witness_utxo:
-                amt, spk = inp.witness_utxo
-                val = struct.pack("<q", amt) + _encode_varint(len(spk)) + spk
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_WITNESS_UTXO]) + _encode_varint(len(val)) + val)
-            if inp.tap_internal_key:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_TAP_INTERNAL_KEY]) + _encode_varint(32) + inp.tap_internal_key)
-            if inp.tap_merkle_root is not None and len(inp.tap_merkle_root) == 32:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_TAP_MERKLE_ROOT]) + _encode_varint(32) + inp.tap_merkle_root)
-            if inp.tap_leaf_script:
-                script, cb = inp.tap_leaf_script
-                key = bytes([PSBT_IN_TAP_LEAF_SCRIPT]) + cb
-                val = bytes([0xC0]) + _encode_varint(len(script)) + script
-                parts.append(_encode_varint(len(key)) + key + _encode_varint(len(val)) + val)
-            if inp.tap_key_sig:
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_TAP_KEY_SIG]) + _encode_varint(len(inp.tap_key_sig)) + inp.tap_key_sig)
-            for (pk, lh), sig in inp.tap_script_sigs.items():
-                key = bytes([PSBT_IN_TAP_SCRIPT_SIG]) + pk + lh
-                parts.append(_encode_varint(len(key)) + key + _encode_varint(len(sig)) + sig)
-            if inp.final_script_witness:
-                val = _encode_varint(len(inp.final_script_witness))
-                for item in inp.final_script_witness:
-                    val += _encode_varint(len(item)) + item
-                parts.append(_encode_varint(1) + bytes([PSBT_IN_FINAL_SCRIPTWITNESS]) + _encode_varint(len(val)) + val)
+                parts.append(_kv(bytes([PSBT_IN_OUTPUT_INDEX]), struct.pack("<I", inp.output_index)))
+            if inp._write_sequence:
+                parts.append(_kv(bytes([PSBT_IN_SEQUENCE]), struct.pack("<I", inp.sequence)))
+            parts.extend(_encode_input_pairs(inp))
             parts.append(b"\x00")
         for out in self.outputs:
-            parts.append(_encode_varint(1) + bytes([PSBT_OUT_AMOUNT]) + _encode_varint(8) + struct.pack("<q", out.amount))
-            parts.append(_encode_varint(1) + bytes([PSBT_OUT_SCRIPT]) + _encode_varint(len(out.script_pubkey)) + out.script_pubkey)
+            parts.append(_kv(bytes([PSBT_OUT_AMOUNT]), struct.pack("<q", out.amount)))
+            parts.append(_kv(bytes([PSBT_OUT_SCRIPT]), out.script_pubkey))
+            parts.extend(_kv(k, v) for k, v in out.unknown)
             parts.append(b"\x00")
         return base64.b64encode(b"".join(parts)).decode("ascii")
 
@@ -657,77 +800,14 @@ class PsbtV2:
                     tx.witnesses[i] = TxWitnessInput(stack)
         return tx
 
-    def sign_with(self, key: "Key", input_index: int = 0) -> None:
-        """Add Taproot signature for input (same logic as Psbt.sign_with)."""
-        psbtin = self.inputs[input_index]
-        if not psbtin.witness_utxo:
-            raise ValueError(f"Missing witness UTXO for input {input_index}")
-
-        tx = self._build_tx(fill_witnesses=False)
-        script_pub_keys = []
-        amounts = []
-        for inp in self.inputs:
-            amt, spk = inp.witness_utxo
-            amounts.append(amt)
-            try:
-                from bitcoinutils.script import Script
-                spk_obj = Script.from_raw(spk.hex(), has_segwit=True)
-            except Exception:
-                from bitcoinutils.script import Script
-                spk_obj = Script([spk.hex()])
-            script_pub_keys.append(spk_obj)
-
-        if psbtin.tap_leaf_script:
-            script_bytes, _ = psbtin.tap_leaf_script
-            if psbtin._tapleaf_script_obj is not None:
-                tapleaf = psbtin._tapleaf_script_obj
-            else:
-                from bitcoinutils.script import Script
-                tapleaf = Script.from_raw(script_bytes.hex(), has_segwit=True)
-            sig = key._internal.sign_taproot_input(
-                tx, input_index, script_pub_keys, amounts,
-                script_path=True, tapleaf_script=tapleaf, tweak=False
-            )
-            from .tree import tapmath
-            leaf_hash = tapmath.tapleaf_hash(script_bytes)
-            pk = bytes.fromhex(key.xonly)
-            sig_bytes = sig if isinstance(sig, bytes) else (bytes.fromhex(sig) if isinstance(sig, str) else sig)
-            if hasattr(sig_bytes, '__iter__') and not isinstance(sig_bytes, (bytes, str)):
-                sig_bytes = bytes(sig_bytes)
-            psbtin.tap_script_sigs[(pk, leaf_hash)] = sig_bytes
-        else:
-            scripts_for_tweak = getattr(psbtin, '_tapleaf_scripts_for_tweak', None) or []
-            sig = key._internal.sign_taproot_input(
-                tx, input_index, script_pub_keys, amounts,
-                script_path=False, tapleaf_scripts=scripts_for_tweak
-            )
-            sig_bytes = sig if isinstance(sig, bytes) else bytes.fromhex(sig)
-            psbtin.tap_key_sig = sig_bytes
+    def sign_with(self, key: "Key", input_index: int = 0, *, keypath: Optional[bool] = None) -> None:
+        """Add a Taproot signature for an input (same rules as Psbt.sign_with)."""
+        _sign_input(self.inputs, self._build_tx(fill_witnesses=False), key, input_index, keypath)
 
     def finalize(self) -> None:
         """Build final witnesses (same logic as Psbt.finalize)."""
         for i, inp in enumerate(self.inputs):
-            if inp.tap_key_sig:
-                sig_b = inp.tap_key_sig
-                inp.final_script_witness = [sig_b if isinstance(sig_b, bytes) else bytes.fromhex(sig_b)]
-            elif inp.tap_leaf_script and inp.tap_script_sigs:
-                script_bytes, control_block = inp.tap_leaf_script
-                from .tree import tapmath
-                leaf_hash = tapmath.tapleaf_hash(script_bytes)
-                sigs_by_pk = {}
-                for (pk, lh), sig in inp.tap_script_sigs.items():
-                    if lh == leaf_hash:
-                        pk_bytes = pk if isinstance(pk, bytes) else bytes.fromhex(pk) if isinstance(pk, str) else pk
-                        sigs_by_pk[pk_bytes] = sig.hex() if isinstance(sig, bytes) else sig
-                pubkey_order = _tapscript_pubkey_order(script_bytes)
-                if pubkey_order:
-                    sigs = [sigs_by_pk[pk] for pk in reversed(pubkey_order) if pk in sigs_by_pk]
-                else:
-                    sigs = list(sigs_by_pk.values())
-                witness_stack = sigs + [script_bytes.hex(), control_block.hex()]
-                inp.final_script_witness = [bytes.fromhex(x) if isinstance(x, str) else x for x in witness_stack]
-            else:
-                raise ValueError(f"Cannot finalize input {i}: missing signature")
+            inp.final_script_witness = _final_witness(inp, i)
 
     def extract_transaction(self):
         """Assemble bitcoinutils Transaction from v2 maps."""

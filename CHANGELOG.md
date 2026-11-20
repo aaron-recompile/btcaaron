@@ -9,6 +9,15 @@ All notable changes to btcaaron. Versions follow the releases published on PyPI.
 - `visualize()` draws any leaf count from the real tree shape (was fixed art for 1, 2 and 4 leaves).
 - `btcaaron_doctor` is now included in the distribution, so the `btcaaron-doctor` entry point works (#12). It also checks `bip32` and `base58`.
 - README lists all four runtime dependencies (#11).
+- PSBT parsing and serialization rewritten against BIP 174 / 370 / 371, with all 99 parser test vectors from those BIPs (`tests/vectors/psbt_vectors.json`, `tools/gen_psbt_vectors.py`). Fixes found on the way:
+  - v0 PSBTs were written with a single output map whatever the output count, so Bitcoin Core rejected any btcaaron PSBT with two or more outputs.
+  - `PSBT_IN_TAP_LEAF_SCRIPT` was written as `<leaf version><length><script>`; BIP 371 is `<script><leaf version>`. Script-path PSBTs from btcaaron were unreadable to other software.
+  - Fields btcaaron does not use (BIP 32 paths, non-witness UTXO, output maps, unknown types) were dropped; they are now kept and written back.
+  - PSBTv2 `PSBT_IN_PREVIOUS_TXID` was in display byte order instead of standard order, and `PSBT_GLOBAL_VERSION` was missing. **v2 PSBTs saved by older versions read back with the txid reversed.**
+  - Invalid PSBTs (duplicate keys, wrong key or value sizes, v0/v2 field mixes, missing required fields, truncated data) are rejected instead of half-parsed.
+  - Key-path signing of a PSBT not built by btcaaron now tweaks with `PSBT_IN_TAP_MERKLE_ROOT`; `sign_with` signs a leaf only when the key is in it (`keypath=` to force), and finalizing works with any of several `PSBT_IN_TAP_LEAF_SCRIPT` entries.
+- `decode_psbt()` parses either PSBT version.
+- Regtest PSBT interop with Bitcoin Core in both directions: Core wallet PSBTs survive btcaaron unchanged, Core signs btcaaron script-path PSBTs, btcaaron signs Core-created PSBTs (with and without a script tree). Core 31 does not read PSBTv2, so v2 is covered by the BIP 370 vectors only.
 - Chain-aware routing. `TaprootProgram.chain` keeps the network the tree was built for (`testnet3`, `testnet4`, `testnet5`, `signet`, `regtest`, `mainnet`); `network` still returns the bitcoin-utils address rules. Broadcast and UTXO lookup pick endpoints by chain: before, signet, testnet4 and testnet5 programs were sent to the testnet3 APIs.
 - mempool.space testnet4 and signet, blockstream.info signet endpoints.
 - `Testnet5Provider`: UTXO and transaction lookup through the testnet5.com explorer API. That API is read-only, so testnet5 transactions are broadcast through a node.
