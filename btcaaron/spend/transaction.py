@@ -61,31 +61,26 @@ class Transaction:
         return self.fee / self.vsize if self.vsize > 0 else 0
 
     def _broadcast_network(self) -> str:
-        """
-        Network used for public API broadcast providers.
-
-        regtest has no public explorer endpoint and signet-family networks are
-        treated as testnet-like for address/endpoint compatibility.
-        """
-        n = getattr(self._program, "_network", "testnet")
-        if n == "mainnet":
-            return "mainnet"
-        if n == "regtest":
-            return "regtest"
-        return "testnet"
+        """Chain this transaction belongs to (selects public API endpoints)."""
+        program = self._program
+        return getattr(program, "chain", None) or getattr(program, "_network", "testnet")
 
     def broadcast_plan(self, provider: str = "auto") -> Dict[str, object]:
         """
         Return a side-effect-free plan for broadcast routing.
         """
+        from ..network.utxo import providers_for
+
         if provider not in {"auto", "mempool", "blockstream"}:
             raise ValueError(f"Unsupported provider: {provider}")
         network = self._broadcast_network()
-        provider_order: List[str]
+        names = {"MempoolProvider": "mempool", "BlockstreamProvider": "blockstream"}
+        available = [names[p.__class__.__name__] for p in providers_for(network)
+                     if p.__class__.__name__ in names]
         if provider == "auto":
-            provider_order = ["mempool", "blockstream"]
+            provider_order = available
         else:
-            provider_order = [provider]
+            provider_order = [provider] if provider in available else []
         return {
             "network": network,
             "provider": provider,
@@ -94,7 +89,7 @@ class Transaction:
             "vsize": self.vsize,
             "fee": self.fee,
         }
-    
+
     def broadcast(
         self,
         *,
@@ -102,22 +97,30 @@ class Transaction:
         explain: bool = False,
         allow_mainnet: bool = False,
         dry_run: bool = False,
+        rpc=None,
     ) -> str:
         """
         Broadcast transaction to the network.
-        
+
+        Public APIs by chain: mempool.space for mainnet, testnet3, testnet4
+        and signet; blockstream.info for mainnet, testnet3 and signet.
+        regtest and testnet5 (whose public API is read-only) need a node.
+
         Args:
             provider: "mempool" | "blockstream" | "auto"
             explain: Print explanation before broadcasting
             allow_mainnet: Must be True to broadcast on mainnet
             dry_run: If True, do not broadcast; return planning string
-            
+            rpc: Optional node RPC callable, rpc(method, *params). When given,
+                 the transaction is sent with sendrawtransaction instead of a
+                 public API (any chain, including regtest and testnet5).
+
         Returns:
             Transaction ID if successful, or dry-run plan string
         """
         if explain:
             print(self.explain().to_text())
-        
+
         from ..network.mempool import MempoolProvider
         from ..network.blockstream import BlockstreamProvider
         from ..errors import BroadcastError
@@ -129,30 +132,37 @@ class Transaction:
         network = plan["network"]
 
         if dry_run:
+            route = "rpc" if rpc is not None else ",".join(plan["provider_order"])
             return (
                 f"DRY_RUN network={network} provider={provider} "
-                f"order={','.join(plan['provider_order'])} txid={self.txid}"
+                f"order={route} txid={self.txid}"
             )
 
-        if network == "regtest":
-            raise BroadcastError(
-                "Regtest transactions should be broadcast via local node RPC, "
-                "not public explorer APIs."
-            )
         if network == "mainnet" and not allow_mainnet:
             raise BroadcastError(
                 "Mainnet broadcast is disabled by default. "
                 "Re-run with allow_mainnet=True after manual review."
             )
-        
-        providers = []
-        if provider == "auto":
-            providers = [MempoolProvider(network=network), BlockstreamProvider(network=network)]
-        elif provider == "mempool":
-            providers = [MempoolProvider(network=network)]
-        elif provider == "blockstream":
-            providers = [BlockstreamProvider(network=network)]
-        
+
+        if rpc is not None:
+            try:
+                return rpc("sendrawtransaction", self.hex)
+            except Exception as e:
+                raise BroadcastError(f"Node broadcast failed: {e}")
+
+        if network == "regtest":
+            raise BroadcastError(
+                "Regtest transactions should be broadcast via local node RPC "
+                "(broadcast(rpc=...)), not public explorer APIs."
+            )
+        if not plan["provider_order"]:
+            raise BroadcastError(
+                f"No public broadcast API for {network}; pass rpc=... to use a node."
+            )
+
+        classes = {"mempool": MempoolProvider, "blockstream": BlockstreamProvider}
+        providers = [classes[name](network=network) for name in plan["provider_order"]]
+
         errors = []
         for p in providers:
             try:

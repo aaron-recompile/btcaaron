@@ -8,6 +8,20 @@ from typing import List, Dict, Optional
 
 from .mempool import MempoolProvider
 from .blockstream import BlockstreamProvider
+from .testnet5 import Testnet5Provider
+from ..key import normalize_chain
+
+
+def providers_for(network: str) -> list:
+    """Public API providers for a chain, in the order they are tried."""
+    chain = normalize_chain(network)
+    if chain == "testnet5":
+        return [Testnet5Provider()]
+    out = []
+    for cls in (MempoolProvider, BlockstreamProvider):
+        if chain in cls.BASE_URLS:
+            out.append(cls(network=chain))
+    return out
 
 
 def fetch_utxos(
@@ -18,21 +32,17 @@ def fetch_utxos(
     """
     Fetch UTXOs for an address from available APIs.
 
-    Tries Mempool first, then Blockstream.
+    Tries Mempool first, then Blockstream (testnet5: testnet5.com).
 
     Args:
         address: Bitcoin address to query
-        network: "testnet" or "mainnet"
+        network: "testnet" (testnet3), "testnet4", "testnet5", "signet" or "mainnet"
         debug: Print progress to stdout
 
     Returns:
         List of dicts: [{"txid", "vout", "amount"}, ...]
     """
-    providers = [
-        MempoolProvider(network=network),
-        BlockstreamProvider(network=network),
-    ]
-    for provider in providers:
+    for provider in providers_for(network):
         try:
             raw = provider.get_utxos(address)
             if raw:

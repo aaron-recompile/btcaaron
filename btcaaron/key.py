@@ -25,6 +25,21 @@ def _normalize_network(network: str) -> str:
     return "testnet"
 
 
+_CHAIN_ALIASES = {"main": "mainnet", "testnet": "testnet3", "test": "testnet3"}
+
+
+def normalize_chain(network: str) -> str:
+    """
+    Name of the actual chain, used to pick API endpoints.
+
+    "testnet" means testnet3. testnet4, testnet5 and signet keep their own
+    names here even though they share testnet address rules. Unknown names
+    (e.g. a custom signet) are returned lowercased and get no public provider.
+    """
+    n = (network or "testnet").lower()
+    return _CHAIN_ALIASES.get(n, n)
+
+
 def set_network(network: str) -> str:
     """
     Set bitcoinutils global network context and return normalized value.

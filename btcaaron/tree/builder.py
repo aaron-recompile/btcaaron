@@ -7,7 +7,7 @@ TapTree provides a fluent interface for constructing Taproot script trees.
 from typing import List, Optional, Union, TYPE_CHECKING
 import hashlib
 
-from ..key import Key, set_network
+from ..key import Key, normalize_chain, set_network
 from .leaf import LeafDescriptor
 from .program import TaprootProgram
 
@@ -39,11 +39,13 @@ class TapTree:
         
         Args:
             internal_key: The internal key for key-path spending
-            network: "testnet" | "signet" | "mainnet"
+            network: "testnet" (testnet3) | "testnet4" | "testnet5" | "signet"
+                     | "regtest" | "mainnet"
         """
         self._internal_key = internal_key
         # Keep internal network labels consistent with address encoding rules.
         self._network = set_network(network)
+        self._chain = normalize_chain(network)
         self._leaves: List[dict] = []  # Temporary storage before build()
         self._leaf_counter = 0
     
@@ -303,6 +305,7 @@ class TapTree:
             internal_key=self._internal_key,
             leaves=self._leaves,
             network=self._network,
+            chain=self._chain,
         )
     
     def __repr__(self) -> str:

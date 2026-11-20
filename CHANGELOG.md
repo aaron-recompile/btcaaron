@@ -9,6 +9,10 @@ All notable changes to btcaaron. Versions follow the releases published on PyPI.
 - `visualize()` draws any leaf count from the real tree shape (was fixed art for 1, 2 and 4 leaves).
 - `btcaaron_doctor` is now included in the distribution, so the `btcaaron-doctor` entry point works (#12). It also checks `bip32` and `base58`.
 - README lists all four runtime dependencies (#11).
+- Chain-aware routing. `TaprootProgram.chain` keeps the network the tree was built for (`testnet3`, `testnet4`, `testnet5`, `signet`, `regtest`, `mainnet`); `network` still returns the bitcoin-utils address rules. Broadcast and UTXO lookup pick endpoints by chain: before, signet, testnet4 and testnet5 programs were sent to the testnet3 APIs.
+- mempool.space testnet4 and signet, blockstream.info signet endpoints.
+- `Testnet5Provider`: UTXO and transaction lookup through the testnet5.com explorer API. That API is read-only, so testnet5 transactions are broadcast through a node.
+- `Transaction.broadcast(rpc=...)` sends through a node RPC callable on any chain (mainnet still needs `allow_mainnet=True`).
 - `tests/regtest/`: end-to-end tests against a throwaway `bitcoind -regtest` (own datadir, free ports, removed afterwards). Covers all five spend paths, every leaf of 3- and 5-leaf trees on both build paths, and PSBTs read, signed and finalized by Bitcoin Core. Skipped when `bitcoind` is not installed; `BTCAARON_BITCOIND` selects a binary.
 
 ## 0.3.0 — 2026-11-01

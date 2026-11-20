@@ -21,9 +21,11 @@ class TaprootProgram:
     and spending entry points.
     """
     
-    def __init__(self, internal_key: Key, leaves: List[dict], network: str):
+    def __init__(self, internal_key: Key, leaves: List[dict], network: str,
+                 chain: Optional[str] = None):
         self._internal_key = internal_key
         self._network = network
+        self._chain = chain or network
         self._raw_leaves = leaves
         
         self._leaf_descriptors: Dict[str, LeafDescriptor] = {}
@@ -206,6 +208,11 @@ class TaprootProgram:
     def network(self) -> str:
         """Normalized network label: mainnet | testnet | regtest."""
         return self._network
+
+    @property
+    def chain(self) -> str:
+        """Chain the program was built for: mainnet | testnet3 | testnet4 | testnet5 | signet | regtest."""
+        return self._chain
     
     @property
     def internal_key(self) -> str:

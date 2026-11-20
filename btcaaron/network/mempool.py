@@ -6,6 +6,7 @@ from typing import List, Dict, Optional
 import requests
 
 from .provider import Provider
+from ..key import normalize_chain
 
 TIMEOUT = 5
 
@@ -13,17 +14,21 @@ TIMEOUT = 5
 class MempoolProvider(Provider):
     """Mempool.space API provider."""
     
+    BASE_URLS = {
+        "mainnet": "https://mempool.space/api",
+        "testnet3": "https://mempool.space/testnet/api",
+        "testnet4": "https://mempool.space/testnet4/api",
+        "signet": "https://mempool.space/signet/api",
+    }
+
     def __init__(self, network: str = "testnet"):
-        self.network = network
-        if network == "testnet":
-            self.base_url = "https://mempool.space/testnet/api"
-        elif network == "mainnet":
-            self.base_url = "https://mempool.space/api"
-        else:
+        self.network = normalize_chain(network)
+        if self.network not in self.BASE_URLS:
             raise ValueError(
                 f"Unsupported network for MempoolProvider: {network}. "
-                "Use 'testnet' or 'mainnet'."
+                f"Use one of: {', '.join(self.BASE_URLS)}."
             )
+        self.base_url = self.BASE_URLS[self.network]
     
     def broadcast(self, tx_hex: str) -> Optional[str]:
         try:
