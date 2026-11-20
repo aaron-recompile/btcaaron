@@ -1,0 +1,77 @@
+{
+  "network": "testnet3",
+  "chain": "testnet3",
+  "run_id": "20261120T184750Z",
+  "cells": {
+    "utxo_lookup": {
+      "status": "pass",
+      "txid": "65ffa379e164b04138fd52390bad52079eb94a1ef71bb215d4d3951faf922e2b",
+      "via": "MempoolProvider",
+      "note": "found 65ffa379:0 (6000 sats)",
+      "confirmed": "block 5372075"
+    },
+    "keypath": {
+      "status": "pass",
+      "txid": "ea99b755fa156060b15cf64ecd031e5280f1e3d9c8becb96dce409fab0926965",
+      "via": "public API",
+      "crosscheck": "blockstream.info",
+      "confirmed": "block 5372075"
+    },
+    "hashlock": {
+      "status": "pass",
+      "txid": "183b451639bb40058792d56efae362a9f844bdaa1c4f2b50c727e672da8d054a",
+      "via": "public API",
+      "crosscheck": "blockstream.info",
+      "confirmed": "block 5372075"
+    },
+    "multisig": {
+      "status": "pass",
+      "txid": "409c4663803e10aaa43145728e665d59bb21e7abd683ce05d6b48152454bab99",
+      "via": "public API",
+      "crosscheck": "blockstream.info",
+      "confirmed": "block 5372075"
+    },
+    "checksig": {
+      "status": "pass",
+      "txid": "be21ce586070289bed38bd8ab6fdfd1ab3667a9c83efa4c718a0e9f048f2cbdf",
+      "via": "public API",
+      "crosscheck": "blockstream.info",
+      "confirmed": "block 5372075"
+    },
+    "odd_tree": {
+      "status": "pass",
+      "txid": "af8bba14e459b26534a96d10580d028558c7f1e3bcaa3ab942106b7eb1c5454a",
+      "via": "public API",
+      "crosscheck": "blockstream.info",
+      "confirmed": "block 5372075"
+    },
+    "psbt": {
+      "status": "pass",
+      "txid": "268eae8524f2617a67b0bdbcc2154782a93ec5d578d9a5f5fe27d52b24b84efa",
+      "via": "public API",
+      "crosscheck": "blockstream.info",
+      "confirmed": "block 5372075"
+    },
+    "internalkey": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "ctv": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "cat": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "csv": {
+      "status": "pass",
+      "txid": "259ed9781bf80e7138c2433b8b1b50a93a6a229bd681b23be10a9efc7025d81f",
+      "via": "public API",
+      "crosscheck": "blockstream.info",
+      "confirmed": "block 5372077"
+    }
+  },
+  "finished": true,
+  "verified_at": "2026-11-20T19:17Z"
+}

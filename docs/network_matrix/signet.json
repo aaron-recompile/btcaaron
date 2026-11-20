@@ -1,0 +1,77 @@
+{
+  "network": "signet",
+  "chain": "signet",
+  "run_id": "20261120T184750Z",
+  "cells": {
+    "utxo_lookup": {
+      "status": "pass",
+      "txid": "49726427dd3f5483bcbcef98b8e6aa882dd1a59de693bbcf385d1bddef35c07f",
+      "via": "MempoolProvider",
+      "note": "found 49726427:0 (6000 sats)",
+      "confirmed": "block 331735"
+    },
+    "keypath": {
+      "status": "pass",
+      "txid": "04eaf2a5b2afe95eaaf886d6f94993b5a2e5d132228fa4d7a05c5a9b2ba566cf",
+      "via": "public API",
+      "crosscheck": "Inquisition node (btcrun)",
+      "confirmed": "block 331735"
+    },
+    "hashlock": {
+      "status": "pass",
+      "txid": "bd3a83ef04d5d07662c02636d5fc29bf2f80cd6dc3457777400e34ed0e08e1e2",
+      "via": "public API",
+      "crosscheck": "Inquisition node (btcrun)",
+      "confirmed": "block 331735"
+    },
+    "multisig": {
+      "status": "pass",
+      "txid": "d4b55a4719303b649a82ad67bb631bc73ea3b9dc1b1b61e2d0caef05bbbfd9ff",
+      "via": "public API",
+      "crosscheck": "Inquisition node (btcrun)",
+      "confirmed": "block 331735"
+    },
+    "checksig": {
+      "status": "pass",
+      "txid": "7ecf7c2436595c1b3a8fae163d50298419630a9c824c854fb352d6f6c4f94c73",
+      "via": "public API",
+      "crosscheck": "Inquisition node (btcrun)",
+      "confirmed": "block 331735"
+    },
+    "odd_tree": {
+      "status": "pass",
+      "txid": "187936f77fca8df05b9610a61c9a7d123d598555b5d7e2426c4b7fe16606ecb8",
+      "via": "public API",
+      "crosscheck": "Inquisition node (btcrun)",
+      "confirmed": "block 331735"
+    },
+    "psbt": {
+      "status": "pass",
+      "txid": "a15a18eff23a7f75c239e82314d7355146b1fec718fb86f86e1934f0c10344d3",
+      "via": "public API",
+      "crosscheck": "Inquisition node (btcrun)",
+      "confirmed": "block 331735"
+    },
+    "ctv": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "cat": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "internalkey": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "csv": {
+      "status": "pass",
+      "txid": "b4ef0f9689578371c06848387ea93b4f2ca18b1191dff3f7875066ea47cfabe9",
+      "via": "public API",
+      "crosscheck": "Inquisition node (btcrun)",
+      "confirmed": "block 331737"
+    }
+  },
+  "finished": true,
+  "verified_at": "2026-11-20T19:17Z"
+}

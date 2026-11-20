@@ -1,0 +1,66 @@
+{
+  "network": "regtest",
+  "chain": "regtest",
+  "run_id": "20261120T184903Z",
+  "cells": {
+    "utxo_lookup": {
+      "status": "n/a",
+      "note": "regtest has no public API"
+    },
+    "keypath": {
+      "status": "pass",
+      "txid": "d307a33840d67c2effbbe47bb7ba27386c3c25e904f82e17d05c3f1ab36224c5",
+      "via": "node rpc",
+      "crosscheck": "node mempool"
+    },
+    "hashlock": {
+      "status": "pass",
+      "txid": "c0bfdd5af4ff7425f1c7e942c2dd0c5b0254ab9ed7ade2c5720f93712e0b485e",
+      "via": "node rpc",
+      "crosscheck": "node mempool"
+    },
+    "multisig": {
+      "status": "pass",
+      "txid": "d359f858da6e2ee84c54ebc2ce9b1379e6b876a3bec8192ed11e5ad05ce9e82e",
+      "via": "node rpc",
+      "crosscheck": "node mempool"
+    },
+    "checksig": {
+      "status": "pass",
+      "txid": "15bc4fb532f1035e04a75206ffd0e96066cc026e6605b0f0d4ddac690146a7cb",
+      "via": "node rpc",
+      "crosscheck": "node mempool"
+    },
+    "odd_tree": {
+      "status": "pass",
+      "txid": "b07614b6afe6366bd8fb9b0b1fadf494ee6676635ea1c42a57a2b1dbf8e56f6b",
+      "via": "node rpc",
+      "crosscheck": "node mempool"
+    },
+    "psbt": {
+      "status": "pass",
+      "txid": "31447bf9c7ffa5b5df5746dbbe3b556bb2c2df95624307cf4594bd517c29a3ef",
+      "via": "node rpc",
+      "crosscheck": "node mempool"
+    },
+    "cat": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "ctv": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "internalkey": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "csv": {
+      "status": "pass",
+      "txid": "7e4c1525b32d5fce53a8ff2e7f2bccf7517333d90dbca45b294b337a5c9fff65",
+      "via": "node rpc",
+      "crosscheck": "node mempool"
+    }
+  },
+  "finished": true
+}

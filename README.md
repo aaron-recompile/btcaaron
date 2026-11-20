@@ -57,6 +57,7 @@ _Optional note_: `btcaaron` is designed as a pragmatic Taproot engineering layer
 ## Documentation
 
 - API reference: [docs/API.md](docs/API.md)
+- Tested networks, with txids: [docs/NETWORK_MATRIX.md](docs/NETWORK_MATRIX.md)
 - Architecture: [DESIGN.md](DESIGN.md)
 - Bitcoin Inquisition templates: [INQUISITION.md](INQUISITION.md)
 - Changes: [CHANGELOG.md](CHANGELOG.md) · Contributing and support: [CONTRIBUTING.md](CONTRIBUTING.md)

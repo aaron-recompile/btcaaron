@@ -13,6 +13,7 @@ All notable changes to btcaaron. Versions follow the releases published on PyPI.
 - mempool.space testnet4 and signet, blockstream.info signet endpoints.
 - `Testnet5Provider`: UTXO and transaction lookup through the testnet5.com explorer API. That API is read-only, so testnet5 transactions are broadcast through a node.
 - `Transaction.broadcast(rpc=...)` sends through a node RPC callable on any chain (mainnet still needs `allow_mainnet=True`).
+- `tools/network_matrix.py`: runs the spend paths, PSBT and (on Inquisition) CAT/CTV/INTERNALKEY on regtest, signet, Inquisition signet, testnet3, testnet4 and testnet5, one transaction per feature, and writes `docs/NETWORK_MATRIX.md`.
 - `tests/regtest/`: end-to-end tests against a throwaway `bitcoind -regtest` (own datadir, free ports, removed afterwards). Covers all five spend paths, every leaf of 3- and 5-leaf trees on both build paths, and PSBTs read, signed and finalized by Bitcoin Core. Skipped when `bitcoind` is not installed; `BTCAARON_BITCOIND` selects a binary.
 
 ## 0.3.0 — 2026-11-01

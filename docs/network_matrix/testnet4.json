@@ -1,0 +1,70 @@
+{
+  "network": "testnet4",
+  "chain": "testnet4",
+  "run_id": "20261120T184750Z",
+  "cells": {
+    "utxo_lookup": {
+      "status": "pass",
+      "txid": "7b6c7ba38f8cfe0ddd5e956c710e2a03ac95d8f7df7ef578ea53568fd652fae7",
+      "via": "MempoolProvider",
+      "note": "found 7b6c7ba3:0 (2140 sats)",
+      "confirmed": "unconfirmed"
+    },
+    "keypath": {
+      "status": "pass",
+      "txid": "8bda8189d452c029b0c64479daf870b810a0563a2f18c060b35896b4e991910f",
+      "via": "public API",
+      "crosscheck": "none (mempool.space is the only public API; no synced node)",
+      "confirmed": "unconfirmed"
+    },
+    "hashlock": {
+      "status": "pass",
+      "txid": "e8847ea5c55c7ed2aade7de6ca33c6b8de9609d840e0c87c817de5063eedbf69",
+      "via": "public API",
+      "crosscheck": "none (mempool.space is the only public API; no synced node)",
+      "confirmed": "unconfirmed"
+    },
+    "multisig": {
+      "status": "pass",
+      "txid": "0c24a2304afe6a1cfdca4055e557081865ba65d83be90a6e3cf455e7078bdbea",
+      "via": "public API",
+      "crosscheck": "none (mempool.space is the only public API; no synced node)",
+      "confirmed": "unconfirmed"
+    },
+    "checksig": {
+      "status": "pass",
+      "txid": "a3f826dd882b9d4e62281a5215d87cb49ee56b96818487b61205fc8f5635393b",
+      "via": "public API",
+      "crosscheck": "none (mempool.space is the only public API; no synced node)",
+      "confirmed": "unconfirmed"
+    },
+    "odd_tree": {
+      "status": "pass",
+      "txid": "47c8207cb028b7614d167c9dc0286e09f7ea0436cdb04517017fb313c3b180c2",
+      "via": "public API",
+      "crosscheck": "none (mempool.space is the only public API; no synced node)",
+      "confirmed": "unconfirmed"
+    },
+    "psbt": {
+      "status": "pass",
+      "txid": "492ec400d842e9dc03c30cb06f16a8a2365e7b0c1402c0c6003120f4943d4db3",
+      "via": "public API",
+      "crosscheck": "none (mempool.space is the only public API; no synced node)",
+      "confirmed": "unconfirmed"
+    },
+    "cat": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "ctv": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    },
+    "internalkey": {
+      "status": "n/a",
+      "note": "opcode only active on Inquisition signet"
+    }
+  },
+  "resumed": "from odd_tree at a3f826dd882b9d4e62281a5215d87cb49ee56b96818487b61205fc8f5635393b:0",
+  "verified_at": "2026-11-20T19:17Z"
+}

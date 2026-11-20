@@ -1,0 +1,83 @@
+{
+  "network": "inquisition",
+  "chain": "signet",
+  "run_id": "20261120T184750Z",
+  "cells": {
+    "utxo_lookup": {
+      "status": "n/a",
+      "note": "same chain as the signet column"
+    },
+    "keypath": {
+      "status": "pass",
+      "txid": "6f21f548d81ef38ccf87bb30a772087b0f93ef9f35e854a395edc1919f60f520",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "hashlock": {
+      "status": "pass",
+      "txid": "c35d58203385fff87f1049221b521cb8d279bc527da2b21c483bde785c4d15cb",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "multisig": {
+      "status": "pass",
+      "txid": "4505d523316822dbda0a9b3fae73788feb4582c7f482c0bdcb26f04fe0ee3136",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "checksig": {
+      "status": "pass",
+      "txid": "68f1fe94cf2baa7ef04a026435c0f0e398963262f25c5ece986c3dabc1ed882b",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "odd_tree": {
+      "status": "pass",
+      "txid": "d3a0c40ff90bb362b91cacf1a6dfa727107b0fe05f37f35dadbae6d7a9516ee7",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "psbt": {
+      "status": "pass",
+      "txid": "c7d494ddcf33f705a2e6906c81e01364d2ab83930ce5d5939af1ab8bc7245305",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "cat": {
+      "status": "pass",
+      "txid": "a162454c3cd23caa75e19dd290f01c625d315a5570ef5cc8f13da29910bc611c",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "ctv": {
+      "status": "pass",
+      "txid": "374713f86129aeeb6a203bfcf9de77bfd5ee4bab633520561173281811ba84e2",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "internalkey": {
+      "status": "pass",
+      "txid": "205e97606abb9e250400568c7de3ca1abb7e32cf6260a4cda21640414bc57578",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331735"
+    },
+    "csv": {
+      "status": "pass",
+      "txid": "12160b0a079de6716583ce54f578cc9c06edca30b822a2a93c54ecac152f9774",
+      "via": "node rpc (btcrun)",
+      "crosscheck": "Inquisition node; mempool.space after mining",
+      "confirmed": "block 331737"
+    }
+  },
+  "finished": true,
+  "verified_at": "2026-11-20T19:17Z"
+}
