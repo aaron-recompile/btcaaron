@@ -268,7 +268,9 @@ class SpendBuilder:
             inp = psbt.inputs[i]
             inp.witness_utxo = (sats, spk_bytes)
             inp.tap_internal_key = bytes.fromhex(self._program._internal_key.xonly)
-            inp.tap_merkle_root = self._program.merkle_root_bytes()
+            # BIP 371: no PSBT_IN_TAP_MERKLE_ROOT for an output without a script tree.
+            if self._program.num_leaves:
+                inp.tap_merkle_root = self._program.merkle_root_bytes()
 
             if self._is_keypath:
                 scripts_for_tweak = (

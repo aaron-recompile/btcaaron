@@ -42,6 +42,8 @@ def test_core_decodes_taproot_fields(node, alice, n):
     assert inp["taproot_internal_key"] == program.internal_key
     if n:
         assert inp["taproot_merkle_root"] == program.merkle_root
+    else:
+        assert "taproot_merkle_root" not in inp
     assert inp["witness_utxo"]["scriptPubKey"]["address"] == program.address
 
 
@@ -55,7 +57,7 @@ def test_core_signs_keypath_from_psbt(node, alice, n):
     node.broadcast_and_confirm(signed["hex"])
 
 
-@pytest.mark.parametrize("n", [2, 3])
+@pytest.mark.parametrize("n", [0, 1, 2, 3])
 def test_core_finalizes_btcaaron_signature(node, alice, n):
     program = _program(alice, n)
     psbt = _keypath_psbt(node, program)
