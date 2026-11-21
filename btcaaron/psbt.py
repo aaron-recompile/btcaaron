@@ -157,6 +157,10 @@ _INPUT_KEYS = {0x00: {0}, 0x01: {0}, 0x02: {33, 65}, 0x03: {0}, 0x04: {0}, 0x05:
                0x11: {0}, 0x12: {0}, 0x13: {0}, 0x14: {64}, 0x16: {32}, 0x17: {0}, 0x18: {0}}
 _OUTPUT_KEYS = {0x00: {0}, 0x01: {0}, 0x02: {33, 65}, 0x03: {0}, 0x04: {0}, 0x05: {0},
                 0x06: {0}, 0x07: {32}}
+# Fixed value sizes (BIP 174 / 370 / 371).
+_VALUE_SIZES = {"global": {0x02: 4, 0x03: 4, 0x06: 1, 0xFB: 4},
+                "input": {0x03: 4, 0x0E: 32, 0x0F: 4, 0x10: 4, 0x11: 4, 0x12: 4, 0x17: 32, 0x18: 32},
+                "output": {0x03: 8, 0x05: 32}}
 _V2_ONLY = {"global": {0x02, 0x03, 0x04, 0x05, 0x06}, "input": {0x0E, 0x0F, 0x10, 0x11, 0x12},
             "output": {0x03, 0x04}}
 
@@ -177,6 +181,25 @@ def _check_map(pairs: List[KeyValue], table: dict, kind: str, version: int) -> N
         if kind in ("input", "output") and ((kind, kt) in (("input", 0x17), ("input", 0x18),
                                                             ("output", 0x05))) and len(value) != 32:
             raise ValueError(f"Invalid PSBT: {kind} key 0x{kt:02x} value must be 32 bytes")
+        size = _VALUE_SIZES[kind].get(kt)
+        if size is not None and len(key) == 1 and len(value) != size:
+            raise ValueError(f"Invalid PSBT: {kind} key 0x{kt:02x} value must be {size} bytes")
+        if kind == "global" and kt in (0x04, 0x05) and _read_compact(value, 0)[1] != len(value):
+            raise ValueError(f"Invalid PSBT: bad count in global key 0x{kt:02x}")
+        if kind == "input" and kt == 0x01:
+            if len(value) < 9:
+                raise ValueError("Invalid PSBT: witness UTXO too short")
+            n, off = _read_compact(value, 8)
+            if off + n != len(value):
+                raise ValueError("Invalid PSBT: witness UTXO script length mismatch")
+        if kind == "input" and kt == 0x08:
+            _decode_witness(value)
+        if kind == "input" and kt == 0x06 or kind == "output" and kt == 0x02:
+            _check_bip32_value(value, f"{kind} BIP 32 derivation")
+        if kind == "input" and kt == 0x16 or kind == "output" and kt == 0x07:
+            _check_tap_bip32_value(value, f"{kind} Taproot BIP 32 derivation")
+        if kind == "output" and kt == 0x06:
+            _check_tap_tree(value)
         if kind == "input" and kt == 0x11:
             if len(value) != 4 or int.from_bytes(value, "little") < 500_000_000:
                 raise ValueError("Invalid PSBT: PSBT_IN_REQUIRED_TIME_LOCKTIME below 500000000")
@@ -184,6 +207,47 @@ def _check_map(pairs: List[KeyValue], table: dict, kind: str, version: int) -> N
             h = int.from_bytes(value, "little") if len(value) == 4 else -1
             if not 0 < h < 500_000_000:
                 raise ValueError("Invalid PSBT: PSBT_IN_REQUIRED_HEIGHT_LOCKTIME out of range")
+
+
+
+def _check_bip32_value(value: bytes, what: str) -> None:
+    """<4-byte fingerprint> <4-byte index>* (BIP 174)."""
+    if len(value) < 4 or len(value) % 4:
+        raise ValueError(f"Invalid PSBT: bad {what} value length")
+
+
+def _check_tap_bip32_value(value: bytes, what: str) -> None:
+    """<compact n> <32-byte leaf hash>*n <4-byte fingerprint> <4-byte index>* (BIP 371)."""
+    n, off = _read_compact(value, 0)
+    rest = len(value) - off - 32 * n
+    if rest < 4 or rest % 4:
+        raise ValueError(f"Invalid PSBT: bad {what} value length")
+
+
+def _check_tap_tree(value: bytes) -> None:
+    """PSBT_OUT_TAP_TREE: {<depth> <leaf version> <compact len> <script>}* forming one complete tree."""
+    off, stack = 0, []
+    if not value:
+        raise ValueError("Invalid PSBT: empty PSBT_OUT_TAP_TREE")
+    while off < len(value):
+        if off + 2 > len(value):
+            raise ValueError("Invalid PSBT: truncated PSBT_OUT_TAP_TREE")
+        depth, leaf_ver = value[off], value[off + 1]
+        if depth > 128 or leaf_ver & 1:
+            raise ValueError("Invalid PSBT: bad depth or leaf version in PSBT_OUT_TAP_TREE")
+        n, off = _read_compact(value, off + 2)
+        if off + n > len(value):
+            raise ValueError("Invalid PSBT: truncated PSBT_OUT_TAP_TREE")
+        off += n
+        # Leaves arrive in depth-first order; merge siblings as Core's TaprootBuilder does.
+        if stack == [0]:
+            raise ValueError("Invalid PSBT: PSBT_OUT_TAP_TREE has leaves after a complete tree")
+        stack.append(depth)
+        while len(stack) >= 2 and stack[-1] == stack[-2] and stack[-1] > 0:
+            d = stack.pop()
+            stack[-1] = d - 1
+    if stack != [0]:
+        raise ValueError("Invalid PSBT: PSBT_OUT_TAP_TREE does not form a complete tree")
 
 
 def _global_version(pairs: List[KeyValue]) -> int:
@@ -253,8 +317,12 @@ def _decode_witness(value: bytes) -> List[bytes]:
     stack = []
     for _ in range(n):
         ln, off = _read_compact(value, off)
+        if off + ln > len(value):
+            raise ValueError("Invalid PSBT: truncated final script witness")
         stack.append(value[off: off + ln])
         off += ln
+    if off != len(value):
+        raise ValueError("Invalid PSBT: trailing bytes in final script witness")
     return stack
 
 
@@ -390,6 +458,19 @@ def _final_witness(inp: "PsbtInput", index: int) -> List[bytes]:
     raise ValueError(f"Cannot finalize input {index}: missing signature")
 
 
+def _as_value_error(fn):
+    """Malformed input must surface as ValueError, never as struct/index errors."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except (struct.error, IndexError, OverflowError) as e:
+            raise ValueError(f"Invalid PSBT: malformed field ({e})") from None
+    return wrapper
+
+
 def decode_psbt(b64: str):
     """Parse a PSBT of either version; returns Psbt (v0) or PsbtV2."""
     version = _split_maps(b64)[0]
@@ -444,6 +525,7 @@ class Psbt:
         self.unknown_global: List[KeyValue] = []
 
     @classmethod
+    @_as_value_error
     def from_base64(cls, b64: str) -> "Psbt":
         """Decode a PSBTv0 from base64 (BIP 174). Fields btcaaron does not use are kept."""
         version, raw, gpairs, offset = _split_maps(b64)
@@ -679,6 +761,7 @@ class PsbtV2:
         return cls.from_psbt_v0(psbt)
 
     @classmethod
+    @_as_value_error
     def from_base64(cls, b64: str) -> "PsbtV2":
         """Decode a PSBTv2 (BIP 370) from base64. Fields btcaaron does not use are kept."""
         version, raw, gpairs, offset = _split_maps(b64)
