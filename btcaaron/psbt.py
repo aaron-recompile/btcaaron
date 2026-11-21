@@ -24,6 +24,16 @@ PSBT_IN_TAP_INTERNAL_KEY = 0x17
 PSBT_IN_TAP_MERKLE_ROOT = 0x18
 
 PSBT_GLOBAL_VERSION = 0xFB
+PSBT_IN_SIGHASH_TYPE = 0x03
+
+# Taproot sighash types (BIP 341). DEFAULT gives a 64-byte signature, the
+# others a 65-byte one with the type appended.
+SIGHASH_DEFAULT = 0x00
+SIGHASH_ALL = 0x01
+SIGHASH_NONE = 0x02
+SIGHASH_SINGLE = 0x03
+SIGHASH_ANYONECANPAY = 0x80
+_TAPROOT_SIGHASHES = {0x00, 0x01, 0x02, 0x03, 0x81, 0x82, 0x83}
 PSBT_MAGIC = b"psbt\xff"
 
 # A map is an ordered list of (key, value) pairs; key[0] is the key type.
@@ -379,6 +389,72 @@ def _encode_input_pairs(inp: "PsbtInput") -> List[bytes]:
 
 
 
+
+def _taproot_output_key(internal_xonly: bytes, merkle_root: Optional[bytes]) -> Tuple[bytes, int]:
+    """BIP 341 output key (x-only, y parity) for an internal key and optional script tree root."""
+    from bitcoinutils.schnorr import G, n, lift_x, point_add, point_mul
+    from .tree import tapmath
+    P = lift_x(int.from_bytes(internal_xonly, "big"))
+    if P is None:
+        raise ValueError("Invalid internal key: not on the curve")
+    t = int.from_bytes(tapmath.tagged_hash("TapTweak", internal_xonly + (merkle_root or b"")), "big")
+    if t >= n:
+        raise ValueError("Invalid Taproot tweak")
+    Q = point_add(P, point_mul(G, t))
+    return Q[0].to_bytes(32, "big"), Q[1] & 1
+
+
+def _check_commitment(inp: "PsbtInput", index: int, leaf: Optional[Tuple[bytes, bytes]]) -> None:
+    """Refuse to sign unless the PSBT's Taproot data commits to the output being spent."""
+    from .tree import tapmath
+    _, spk = inp.witness_utxo
+    if len(spk) != 34 or spk[:2] != b"\x51\x20":
+        raise ValueError(f"Input {index} is not a P2TR output")
+    output_x = spk[2:]
+    if leaf is None:
+        if not inp.tap_internal_key:
+            raise ValueError(f"Input {index}: no PSBT_IN_TAP_INTERNAL_KEY, cannot check the output key")
+        q, _ = _taproot_output_key(inp.tap_internal_key, inp.tap_merkle_root)
+        if q != output_x:
+            raise ValueError(f"Input {index}: internal key and merkle root do not match the output key")
+        return
+    script, cb = leaf
+    internal, path = cb[1:33], cb[33:]
+    node = tapmath.tapleaf_hash(script, cb[0] & 0xFE)
+    for i in range(0, len(path), 32):
+        node = tapmath.tapbranch_hash(node, path[i:i + 32])
+    if inp.tap_internal_key and inp.tap_internal_key != internal:
+        raise ValueError(f"Input {index}: control block internal key differs from PSBT_IN_TAP_INTERNAL_KEY")
+    if inp.tap_merkle_root and inp.tap_merkle_root != node:
+        raise ValueError(f"Input {index}: control block path does not lead to PSBT_IN_TAP_MERKLE_ROOT")
+    q, parity = _taproot_output_key(internal, node)
+    if q != output_x or parity != cb[0] & 1:
+        raise ValueError(f"Input {index}: leaf script and control block do not match the output key")
+
+
+def _resolve_sighash(inp: "PsbtInput", index: int, n_outputs: int, sighash: Optional[int]) -> int:
+    """Pick the sighash type, honoring PSBT_IN_SIGHASH_TYPE (BIP 174)."""
+    field = next((v for k, v in inp.unknown if k == bytes([PSBT_IN_SIGHASH_TYPE])), None)
+    required = int.from_bytes(field, "little") if field is not None else None
+    if sighash is None:
+        sighash = required if required is not None else SIGHASH_DEFAULT
+    elif required is not None and sighash != required:
+        raise ValueError(f"Input {index}: PSBT_IN_SIGHASH_TYPE is 0x{required:02x}, "
+                         f"refusing to sign with 0x{sighash:02x}")
+    if sighash not in _TAPROOT_SIGHASHES:
+        raise ValueError(f"Invalid Taproot sighash type 0x{sighash:02x}")
+    if sighash & 0x03 == SIGHASH_SINGLE and index >= n_outputs:
+        raise ValueError(f"Input {index}: SIGHASH_SINGLE needs a matching output")
+    if required is None and sighash != SIGHASH_DEFAULT:
+        # Record the type so finalizers (Core included) accept the 65-byte signature.
+        inp.unknown.append((bytes([PSBT_IN_SIGHASH_TYPE]), sighash.to_bytes(4, "little")))
+    return sighash
+
+
+def _sig_sighash(sig: bytes) -> int:
+    return SIGHASH_DEFAULT if len(sig) == 64 else sig[64]
+
+
 def _leaf_scripts(inp: "PsbtInput") -> List[Tuple[bytes, bytes]]:
     """All (script, control_block) leaves on an input: the modeled one, then raw extras."""
     leaves = [inp.tap_leaf_script] if inp.tap_leaf_script else []
@@ -387,11 +463,16 @@ def _leaf_scripts(inp: "PsbtInput") -> List[Tuple[bytes, bytes]]:
 
 
 def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
-                keypath: Optional[bool]) -> None:
+                keypath: Optional[bool], sighash: Optional[int] = None) -> None:
     """
     Taproot-sign one input. keypath=None picks the path: a leaf whose script
     contains the key is signed by script path; otherwise the key must be the
     internal key and the key path is signed (tweaked with PSBT_IN_TAP_MERKLE_ROOT).
+
+    Before signing, the PSBT's Taproot data is checked against the output
+    being spent (see _check_commitment); a mismatch raises ValueError.
+    sighash: one of the SIGHASH_* values (ANYONECANPAY may be OR'ed in);
+    default is PSBT_IN_SIGHASH_TYPE if present, else SIGHASH_DEFAULT.
     """
     from bitcoinutils.script import Script
     from .tree import tapmath
@@ -414,33 +495,43 @@ def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
     leaves = [l for l in _leaf_scripts(psbtin) if b"\x20" + xonly in l[0]]
     if keypath is None:
         keypath = not leaves
+    sighash = _resolve_sighash(psbtin, index, len(tx.outputs), sighash)
     if not keypath:
         if not leaves:
             raise ValueError(f"Key {key.xonly[:16]}... is not in any leaf script of input {index}")
         script_bytes, control_block = leaves[0]
+        _check_commitment(psbtin, index, leaves[0])
         if psbtin._tapleaf_script_obj is not None and psbtin.tap_leaf_script == leaves[0]:
             tapleaf = psbtin._tapleaf_script_obj
         else:
             tapleaf = Script.from_raw(script_bytes.hex(), has_segwit=True)
         sig = key._internal.sign_taproot_input(
             tx, index, script_pub_keys, amounts,
-            script_path=True, tapleaf_script=tapleaf, tweak=False)
+            script_path=True, tapleaf_script=tapleaf, tweak=False, sighash=sighash)
         leaf_hash = tapmath.tapleaf_hash(script_bytes, control_block[0] & 0xFE)
         psbtin.tap_script_sigs[(xonly, leaf_hash)] = sig if isinstance(sig, bytes) else bytes.fromhex(sig)
         return
     if psbtin.tap_internal_key and psbtin.tap_internal_key != xonly:
         raise ValueError(f"Key {key.xonly[:16]}... is not the internal key of input {index}")
+    _check_commitment(psbtin, index, None)
     scripts_for_tweak = (getattr(psbtin, '_tapleaf_scripts_for_tweak', None)
                          or psbtin.tap_merkle_root or [])
     sig = key._internal.sign_taproot_input(
         tx, index, script_pub_keys, amounts,
-        script_path=False, tapleaf_scripts=scripts_for_tweak)
+        script_path=False, tapleaf_scripts=scripts_for_tweak, sighash=sighash)
     psbtin.tap_key_sig = sig if isinstance(sig, bytes) else bytes.fromhex(sig)
 
 
 def _final_witness(inp: "PsbtInput", index: int) -> List[bytes]:
     """Witness for a signed Taproot input (key path, or the first signed leaf)."""
     from .tree import tapmath
+    field = next((v for k, v in inp.unknown if k == bytes([PSBT_IN_SIGHASH_TYPE])), None)
+    if field is not None:
+        required = int.from_bytes(field, "little")
+        sigs = ([inp.tap_key_sig] if inp.tap_key_sig else []) + list(inp.tap_script_sigs.values())
+        if any(_sig_sighash(sig) != required for sig in sigs):
+            raise ValueError(f"Cannot finalize input {index}: signature sighash differs "
+                             f"from PSBT_IN_SIGHASH_TYPE 0x{required:02x}")
     if inp.tap_key_sig:
         return [inp.tap_key_sig]
     for script_bytes, control_block in _leaf_scripts(inp):
@@ -566,9 +657,10 @@ class Psbt:
             parts.append(b"\x00")
         return base64.b64encode(b"".join(parts)).decode("ascii")
 
-    def sign_with(self, key: "Key", input_index: int = 0, *, keypath: Optional[bool] = None) -> None:
-        """Add a Taproot signature for an input (see _sign_input for path selection)."""
-        _sign_input(self.inputs, self.tx, key, input_index, keypath)
+    def sign_with(self, key: "Key", input_index: int = 0, *, keypath: Optional[bool] = None,
+                  sighash: Optional[int] = None) -> None:
+        """Add a Taproot signature for an input (see _sign_input for path, sighash and checks)."""
+        _sign_input(self.inputs, self.tx, key, input_index, keypath, sighash)
 
     def finalize(self) -> None:
         """Build final witnesses."""
@@ -883,9 +975,11 @@ class PsbtV2:
                     tx.witnesses[i] = TxWitnessInput(stack)
         return tx
 
-    def sign_with(self, key: "Key", input_index: int = 0, *, keypath: Optional[bool] = None) -> None:
+    def sign_with(self, key: "Key", input_index: int = 0, *, keypath: Optional[bool] = None,
+                  sighash: Optional[int] = None) -> None:
         """Add a Taproot signature for an input (same rules as Psbt.sign_with)."""
-        _sign_input(self.inputs, self._build_tx(fill_witnesses=False), key, input_index, keypath)
+        _sign_input(self.inputs, self._build_tx(fill_witnesses=False), key, input_index,
+                    keypath, sighash)
 
     def finalize(self) -> None:
         """Build final witnesses (same logic as Psbt.finalize)."""

@@ -139,3 +139,63 @@ def test_btcaaron_signs_core_psbt(node, tree):
     done = node.rpc("finalizepsbt", psbt.to_base64())
     assert done["complete"]
     node.broadcast_and_confirm(done["hex"])
+
+
+SIGHASHES = [0x00, 0x01, 0x02, 0x03, 0x81, 0x82, 0x83]
+
+
+@pytest.mark.parametrize("sighash", SIGHASHES, ids=lambda h: f"0x{h:02x}")
+@pytest.mark.parametrize("path", ["keypath", "scriptpath"])
+def test_core_accepts_every_sighash(node, sighash, path):
+    """btcaaron signs two inputs with each Taproot sighash type; Core's mempool verifies them."""
+    a, b = Key.generate("regtest"), Key.generate("regtest")
+    program = TapTree(internal_key=a, network="regtest").checksig(b, label="b").build()
+    utxos = [node.fund(program.address, FUND) for _ in range(2)]
+    builder = program.keypath() if path == "keypath" else program.spend("b")
+    psbt = (builder.from_utxos(utxos)
+            .to(node.wallet("getnewaddress"), SEND)
+            .to(node.wallet("getnewaddress"), SEND)
+            .to_psbt())
+    signer = a if path == "keypath" else b
+    for i in range(2):
+        psbt.sign_with(signer, i, sighash=sighash)
+    done = node.rpc("finalizepsbt", psbt.to_base64())
+    assert done["complete"]
+    node.broadcast_and_confirm(done["hex"])
+
+
+@pytest.mark.parametrize("sighash", [0x01, 0x83], ids=lambda h: f"0x{h:02x}")
+def test_core_psbt_with_sighash_type(node, sighash):
+    """Core sets PSBT_IN_SIGHASH_TYPE; btcaaron follows it without being told."""
+    from btcaaron.psbt import Psbt
+    a = Key.generate("regtest")
+    program = TapTree(internal_key=a, network="regtest").build()
+    txid, vout, sats = node.fund(program.address, FUND)
+    names = {0x01: "ALL", 0x83: "SINGLE|ANYONECANPAY"}
+    core = node.rpc("createpsbt", [{"txid": txid, "vout": vout}],
+                    [{node.wallet("getnewaddress"): SEND / 1e8}])
+    core = node.rpc("descriptorprocesspsbt", core, [_desc(node, f"tr({a.xonly})")],
+                    names[sighash], True, False)["psbt"]
+    assert node.rpc("decodepsbt", core)["inputs"][0]["sighash"] == names[sighash]
+    psbt = Psbt.from_base64(core)
+    psbt.sign_with(a, 0)
+    assert psbt.inputs[0].tap_key_sig[-1] == sighash
+    done = node.rpc("finalizepsbt", psbt.to_base64())
+    assert done["complete"]
+    node.broadcast_and_confirm(done["hex"])
+
+
+def test_refuses_core_psbt_with_wrong_merkle_root(node):
+    """A Core PSBT whose merkle root was swapped for another tree's is not signed."""
+    from btcaaron.psbt import Psbt
+    a, b, c = (Key.generate("regtest") for _ in range(3))
+    program = TapTree(internal_key=a, network="regtest").checksig(b, label="b").build()
+    other = TapTree(internal_key=a, network="regtest").checksig(c, label="c").build()
+    txid, vout, sats = node.fund(program.address, FUND)
+    core = node.rpc("createpsbt", [{"txid": txid, "vout": vout}],
+                    [{node.wallet("getnewaddress"): SEND / 1e8}])
+    core = node.rpc("utxoupdatepsbt", core, [_desc(node, f"tr({a.xonly},pk({b.xonly}))")])
+    psbt = Psbt.from_base64(core)
+    psbt.inputs[0].tap_merkle_root = other.merkle_root_bytes()
+    with pytest.raises(ValueError, match="do not match the output key"):
+        psbt.sign_with(a, 0, keypath=True)
