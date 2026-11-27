@@ -22,8 +22,9 @@ class TaprootProgram:
     """
     
     def __init__(self, internal_key: Key, leaves: List[dict], network: str,
-                 chain: Optional[str] = None):
+                 chain: Optional[str] = None, shape: str = "pairwise"):
         self._internal_key = internal_key
+        self._shape_name = shape
         self._network = network
         self._chain = chain or network
         self._raw_leaves = leaves
@@ -135,69 +136,31 @@ class TaprootProgram:
 
         self._scripts = scripts
 
-        # Check if any RawScript (has_raw) -> use tapmath path
-        has_raw = any(isinstance(s, RawScript) for s in scripts)
+        # Leaf hashes, root, control blocks and address all come from tapmath,
+        # with one tree shape for every kind of leaf.
+        from . import tapmath
 
-        if has_raw:
-            # Tapmath path: no bitcoinutils tree, use tagged hashes
-            from . import tapmath
+        def _script_to_bytes(s):
+            if isinstance(s, RawScript):
+                return s.to_bytes()
+            return bytes.fromhex(s.to_hex())
 
-            def _script_to_bytes(s):
-                if isinstance(s, RawScript):
-                    return s.to_bytes()
-                return bytes.fromhex(s.to_hex())
-
-            script_bytes_list = [_script_to_bytes(s) for s in scripts]
-            # Per-leaf BIP-341 leaf_version. Defaults to 0xc0 for back-compat;
-            # leaves explicitly built with leaf_version=0xc2 use TAPSCRIPT_V2
-            # (GSR / BIP-440/441 v2 dialect).
-            leaf_versions = [leaf.get("leaf_version", tapmath.LEAF_VERSION)
-                             for leaf in self._raw_leaves]
-            leaf_hashes = [tapmath.tapleaf_hash(b, lv)
-                           for b, lv in zip(script_bytes_list, leaf_versions)]
-            merkle_root = tapmath.compute_merkle_root(leaf_hashes)
-
-            self._use_tapmath = True
-            self._leaf_hashes = leaf_hashes
-            self._leaf_versions = leaf_versions
-            self._merkle_root = merkle_root
-            self._tree = None
-
-            addr = self._internal_key._internal_pub.get_taproot_address(merkle_root)
-            self._address = addr.to_string()
-            self._addr_obj = addr
+        script_bytes_list = [_script_to_bytes(s) for s in scripts]
+        # Per-leaf BIP-341 leaf_version. Defaults to 0xc0; leaves explicitly
+        # built with leaf_version=0xc2 use TAPSCRIPT_V2 (GSR / BIP-440/441).
+        self._leaf_versions = [leaf.get("leaf_version", tapmath.LEAF_VERSION)
+                               for leaf in self._raw_leaves]
+        self._leaf_hashes = [tapmath.tapleaf_hash(b, lv)
+                             for b, lv in zip(script_bytes_list, self._leaf_versions)]
+        self._shape = tapmath.tree_shape(len(scripts), self._shape_name)
+        if scripts:
+            self._merkle_root = tapmath.merkle_root_for_shape(self._leaf_hashes, self._shape)
+            addr = self._internal_key._internal_pub.get_taproot_address(self._merkle_root)
         else:
-            # Original bitcoinutils path
-            self._use_tapmath = False
-            self._leaf_hashes = None
             self._merkle_root = None
-
-            if len(scripts) == 0:
-                tree = None
-            else:
-                tree = self._build_balanced_tree(scripts)
-
-            self._tree = tree
-
-            if tree is None:
-                addr = self._internal_key._internal_pub.get_taproot_address()
-            else:
-                addr = self._internal_key._internal_pub.get_taproot_address(tree)
-
-            self._address = addr.to_string()
-            self._addr_obj = addr
-    
-    @staticmethod
-    def _build_balanced_tree(scripts):
-        """Build a balanced nested list for bitcoin-utils from a flat script list."""
-        if len(scripts) == 1:
-            return scripts[0]
-        if len(scripts) == 2:
-            return [scripts[0], scripts[1]]
-        mid = len(scripts) // 2
-        left = TaprootProgram._build_balanced_tree(scripts[:mid])
-        right = TaprootProgram._build_balanced_tree(scripts[mid:])
-        return [left, right]
+            addr = self._internal_key._internal_pub.get_taproot_address()
+        self._address = addr.to_string()
+        self._addr_obj = addr
 
     @property
     def address(self) -> str:
@@ -226,26 +189,14 @@ class TaprootProgram:
             return None
         return self.merkle_root_bytes().hex()
 
-    def _tree_shape(self):
-        """
-        Leaf indices nested the way the address commits to them.
+    @property
+    def shape(self) -> str:
+        """Tree shape name: "pairwise" (default) or "balanced" (see TapTree)."""
+        return self._shape_name
 
-        The two build paths pair leaves differently when the count is not a
-        power of two: the bitcoin-utils path splits the list in half
-        recursively, the tapmath path (any RawScript leaf) pairs neighbours
-        bottom-up. Both are valid BIP 341 trees; this returns the one actually
-        used, so the root, control blocks and drawing all agree.
-        """
-        idx = list(range(self.num_leaves))
-        if not idx:
-            return None
-        if not getattr(self, '_use_tapmath', False):
-            return self._build_balanced_tree(idx)
-        level = idx
-        while len(level) > 1:
-            level = [[level[i], level[i + 1]] if i + 1 < len(level) else level[i]
-                     for i in range(0, len(level), 2)]
-        return level[0]
+    def _tree_shape(self):
+        """Leaf indices nested the way the address commits to them."""
+        return self._shape
 
     def merkle_root_bytes(self) -> bytes:
         """
@@ -253,25 +204,7 @@ class TaprootProgram:
         Key-path with no tree: 32 zero bytes.
         Script-path or key-path with tree: computed root.
         """
-        if getattr(self, '_use_tapmath', False):
-            return self._merkle_root
-        if self._tree is None:
-            return bytes(32)
-        from . import tapmath
-
-        def _script_to_bytes(s):
-            if hasattr(s, 'to_bytes'):
-                return s.to_bytes()
-            return bytes.fromhex(s.to_hex())
-
-        leaf_hashes = [tapmath.tapleaf_hash(_script_to_bytes(s)) for s in self._scripts]
-
-        def _hash(node):
-            if isinstance(node, int):
-                return leaf_hashes[node]
-            return tapmath.tapbranch_hash(_hash(node[0]), _hash(node[1]))
-
-        return _hash(self._tree_shape())
+        return self._merkle_root if self._merkle_root is not None else bytes(32)
 
     @property
     def leaves(self) -> List[str]:
@@ -298,25 +231,10 @@ class TaprootProgram:
     def control_block(self, label_or_index: Union[str, int]) -> str:
         """Control block (hex) proving the given leaf's membership in the tree (BIP 341)."""
         leaf = self.leaf(label_or_index)
-        if getattr(self, '_use_tapmath', False):
-            from . import tapmath
-            internal_key_bytes = bytes.fromhex(self._internal_key.xonly)
-            cb_bytes = tapmath.compute_control_block(
-                internal_key_bytes,
-                self._leaf_hashes,
-                leaf.index,
-                is_odd=self._addr_obj.is_odd(),
-            )
-            return cb_bytes.hex()
-        else:
-            from bitcoinutils.utils import ControlBlock
-            cb = ControlBlock(
-                self._internal_key._internal_pub,
-                self._tree,
-                leaf.index,
-                is_odd=self._addr_obj.is_odd()
-            )
-            return cb.to_hex()
+        from . import tapmath
+        proof = tapmath.merkle_proof_for_shape(self._leaf_hashes, self._shape, leaf.index)
+        version = (self._leaf_versions[leaf.index] & 0xFE) | (1 if self._addr_obj.is_odd() else 0)
+        return (bytes([version]) + bytes.fromhex(self._internal_key.xonly) + b"".join(proof)).hex()
     
     def spend(self, label_or_index: Union[str, int]) -> "SpendBuilder":
         """Start a script-path spend of the given leaf; returns a SpendBuilder."""

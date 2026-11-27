@@ -4,6 +4,9 @@ All notable changes to btcaaron. Versions follow the releases published on PyPI.
 
 ## Unreleased
 
+- **One tree shape.** Trees used to be built two ways: with any `RawScript` leaf, neighbours were paired bottom-up; otherwise the list was split in half recursively. For 3, 5, 6, 7 … leaves the same scripts gave different addresses. Every tree now uses the bottom-up shape ("pairwise"), which is what the on-chain Inquisition examples (e.g. the Braidpool RCA tree) use, so `RawScript` trees keep their addresses. **Trees of 3, 5, 6, 7 … standard leaves get new addresses**; `TapTree(..., shape="balanced")` rebuilds the 0.2.2–0.3.0 address to spend existing outputs. Trees of 1, 2, 4, 8 … leaves are unchanged.
+- Root, control blocks and address are computed by `tapmath` for every tree; bitcoin-utils is only used for signing.
+- Control blocks of tapscript v2 (`0xc2`) leaves now carry the leaf version; they said `0xc0`.
 - `TaprootProgram.merkle_root_bytes()` (and so `PSBT_IN_TAP_MERKLE_ROOT`) now hashes the tree the address actually commits to. For 3, 5, 6, 7 … leaves without a `RawScript` leaf it used to pair leaves bottom-up while the address used the recursive half split, so the PSBT root did not match the output key. Addresses and control blocks are unchanged.
 - `TaprootProgram.merkle_root` returns the root for every program with leaves (was `None` unless a `RawScript` leaf was present).
 - `visualize()` draws any leaf count from the real tree shape (was fixed art for 1, 2 and 4 leaves).

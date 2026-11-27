@@ -89,3 +89,16 @@ def test_odd_rawscript_trees_every_leaf(node, keys, n):
               .build())
         node.broadcast_and_confirm(tx.hex)
     _spend(node, program, None, keys, dest)
+
+
+@pytest.mark.parametrize("n", [3, 5])
+def test_balanced_trees_every_leaf(node, keys, n):
+    """Outputs built with 0.2.2-0.3.0 (balanced shape) stay spendable."""
+    t = TapTree(internal_key=keys["alice"], network="regtest", shape="balanced")
+    for i in range(n):
+        t.hashlock(f"secret{i}", label=f"h{i}")
+    program = t.build()
+    dest = node.wallet("getnewaddress")
+    for i in range(n):
+        _spend(node, program, f"h{i}", keys, dest, preimage=f"secret{i}")
+    _spend(node, program, None, keys, dest)

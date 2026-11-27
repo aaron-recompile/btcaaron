@@ -132,3 +132,58 @@ def compute_control_block(
     proof = compute_merkle_proof(leaf_hashes, leaf_index)
     version_byte = (leaf_version & 0xFE) | (1 if is_odd else 0)
     return bytes([version_byte]) + internal_key_bytes + b"".join(proof)
+
+
+# ── tree shapes ────────────────────────────────────────────────────────
+#
+# A shape is the leaf indices nested as binary branches, e.g. [[0, 1], 2].
+# "pairwise" pairs neighbours bottom-up, an odd one moving up unpaired
+# (the 1.0 default, and what compute_merkle_root above does).
+# "balanced" splits the list in half recursively (btcaaron 0.2.2-0.3.0
+# for trees without RawScript leaves). Both agree for 1, 2, 4, 8 ... leaves.
+
+SHAPES = ("pairwise", "balanced")
+
+
+def tree_shape(n: int, shape: str = "pairwise"):
+    """Nested leaf indices for n leaves, or None for n == 0."""
+    if shape not in SHAPES:
+        raise ValueError(f"Unknown tree shape {shape!r}; use one of {SHAPES}")
+    if n == 0:
+        return None
+    if shape == "balanced":
+        def split(idx):
+            if len(idx) == 1:
+                return idx[0]
+            mid = len(idx) // 2
+            return [split(idx[:mid]), split(idx[mid:])]
+        return split(list(range(n)))
+    level = list(range(n))
+    while len(level) > 1:
+        level = [[level[i], level[i + 1]] if i + 1 < len(level) else level[i]
+                 for i in range(0, len(level), 2)]
+    return level[0]
+
+
+def merkle_root_for_shape(leaf_hashes: List[bytes], shape) -> bytes:
+    """Merkle root of leaf_hashes arranged as `shape` (nested indices)."""
+    if isinstance(shape, int):
+        return leaf_hashes[shape]
+    return tapbranch_hash(merkle_root_for_shape(leaf_hashes, shape[0]),
+                          merkle_root_for_shape(leaf_hashes, shape[1]))
+
+
+def merkle_proof_for_shape(leaf_hashes: List[bytes], shape, leaf_index: int) -> List[bytes]:
+    """Sibling hashes from leaf_index up to the root of `shape`."""
+    def walk(node):
+        if isinstance(node, int):
+            return [] if node == leaf_index else None
+        for side, other in ((node[0], node[1]), (node[1], node[0])):
+            path = walk(side)
+            if path is not None:
+                return path + [merkle_root_for_shape(leaf_hashes, other)]
+        return None
+    proof = walk(shape)
+    if proof is None:
+        raise ValueError(f"leaf_index {leaf_index} not in tree")
+    return proof

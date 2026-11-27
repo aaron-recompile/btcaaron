@@ -33,7 +33,7 @@ class TapTree:
         print(program.address)  # tb1p...
     """
     
-    def __init__(self, internal_key: Key, network: str = "testnet"):
+    def __init__(self, internal_key: Key, network: str = "testnet", *, shape: str = "pairwise"):
         """
         Initialize TapTree builder.
         
@@ -41,8 +41,20 @@ class TapTree:
             internal_key: The internal key for key-path spending
             network: "testnet" (testnet3) | "testnet4" | "testnet5" | "signet"
                      | "regtest" | "mainnet"
+            shape: How leaves are paired when the count is not a power of two.
+                   "pairwise" (default): neighbours are paired bottom-up, an odd
+                   leaf moves up unpaired, e.g. 3 leaves -> [[A, B], C].
+                   "balanced": the list is split in half recursively,
+                   3 leaves -> [A, [B, C]]. This is what 0.2.2-0.3.0 did for
+                   trees without RawScript leaves; use it to spend outputs
+                   created with those versions. 1, 2, 4, 8 ... leaves are the
+                   same either way.
         """
+        from .tapmath import SHAPES
+        if shape not in SHAPES:
+            raise ValueError(f"Unknown tree shape {shape!r}; use one of {SHAPES}")
         self._internal_key = internal_key
+        self._shape = shape
         # Keep internal network labels consistent with address encoding rules.
         self._network = set_network(network)
         self._chain = normalize_chain(network)
@@ -306,6 +318,7 @@ class TapTree:
             leaves=self._leaves,
             network=self._network,
             chain=self._chain,
+            shape=self._shape,
         )
     
     def __repr__(self) -> str:

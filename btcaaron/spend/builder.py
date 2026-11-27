@@ -137,7 +137,7 @@ class SpendBuilder:
                           If None the witness slot is left empty -- caller
                           must fill it manually on the raw tx after build().
             keypath_tweak: Script tree or merkle root for key-path tweak.
-                           Pass ``program._tree`` or ``program._merkle_root``
+                           Pass ``program.merkle_root_bytes()``
                            when the external UTXO has a TapTree (not bare P2TR).
                            None means bare P2TR (no tweak).
         """
@@ -273,15 +273,8 @@ class SpendBuilder:
                 inp.tap_merkle_root = self._program.merkle_root_bytes()
 
             if self._is_keypath:
-                scripts_for_tweak = (
-                    self._program._merkle_root
-                    if getattr(self._program, '_use_tapmath', False)
-                    else self._program._tree
-                )
-                if scripts_for_tweak is not None:
-                    inp._tapleaf_scripts_for_tweak = scripts_for_tweak
-                else:
-                    inp._tapleaf_scripts_for_tweak = []
+                # bitcoin-utils tweaks with the merkle root when given bytes.
+                inp._tapleaf_scripts_for_tweak = self._program._merkle_root or []
             else:
                 leaf_list = (
                     self._leaves
@@ -395,11 +388,8 @@ class SpendBuilder:
             raise BuildError("Key-path spending requires .sign(internal_key)")
         
         key = self._signatures[0]
-        scripts_for_tweak = (
-            self._program._merkle_root
-            if getattr(self._program, '_use_tapmath', False)
-            else self._program._tree
-        )
+        # bitcoin-utils tweaks with the merkle root when given bytes.
+        scripts_for_tweak = self._program._merkle_root or []
         
         # Sign each program input
         for i in range(len(self._utxos)):
