@@ -1,0 +1,3 @@
+Copied verbatim from bitcoin/bips commit c1adae92e056679a24d0849d46a9909e5f3cbf93
+path: bip-0360/ref-impl/common/tests/data/
+(BIP 360 v0.13.0)
