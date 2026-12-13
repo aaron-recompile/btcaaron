@@ -38,6 +38,8 @@ from bitcoinutils.script import Script
 from bitcoinutils.transactions import Transaction
 from bitcoinutils.utils import h_to_b, prepend_compact_size, tagged_hash
 
+from .tree.tapmath import compact_size as _compact_size
+
 
 def compute_sigmsg_preimage(
     tx: Transaction,
@@ -49,6 +51,7 @@ def compute_sigmsg_preimage(
     script: Optional[Script] = None,
     leaf_ver: int = LEAF_VERSION_TAPSCRIPT,
     sighash: int = TAPROOT_SIGHASH_ALL,
+    annex: Optional[bytes] = None,
 ) -> bytes:
     """
     Build the BIP 341 SigMsg preimage (the data before ``TaggedHash``).
@@ -74,6 +77,8 @@ def compute_sigmsg_preimage(
         Leaf version, default ``LEAF_VERSION_TAPSCRIPT`` (0xC0).
     sighash : int
         Sighash type (TAPROOT_SIGHASH_ALL, SIGHASH_NONE, etc.).
+    annex : bytes or None
+        Annex (must start with 0x50) if the witness carries one; adds sha_annex.
 
     Returns
     -------
@@ -115,7 +120,7 @@ def compute_sigmsg_preimage(
         for spk in script_pubkeys:
             s = spk.to_hex()
             script_len = len(s) // 2
-            buf += bytes([script_len]) + h_to_b(s)
+            buf += _compact_size(script_len) + h_to_b(s)
         preimage += hashlib.sha256(buf).digest()
 
         # sha_sequences
@@ -130,11 +135,13 @@ def compute_sigmsg_preimage(
         for txout in tx.outputs:
             amount_bytes = struct.pack("<Q", txout.amount)
             script_bytes = txout.script_pubkey.to_bytes()
-            buf += amount_bytes + struct.pack("B", len(script_bytes)) + script_bytes
+            buf += amount_bytes + _compact_size(len(script_bytes)) + script_bytes
         preimage += hashlib.sha256(buf).digest()
 
     # --- spend_type ---
-    spend_type = ext_flag * 2 + 0  # no annex support for now
+    if annex is not None and (len(annex) == 0 or annex[0] != 0x50):
+        raise ValueError("annex must start with 0x50")
+    spend_type = ext_flag * 2 + (1 if annex is not None else 0)
     preimage += bytes([spend_type])
 
     # --- Data about THIS input ---
@@ -144,17 +151,21 @@ def compute_sigmsg_preimage(
         preimage += int(amounts[txin_index]).to_bytes(8, "little")
         spk = script_pubkeys[txin_index].to_hex()
         script_len = len(spk) // 2
-        preimage += bytes([script_len]) + h_to_b(spk)
+        preimage += _compact_size(script_len) + h_to_b(spk)
         preimage += txin.sequence
     else:
         preimage += struct.pack("<I", txin_index)
+
+    # --- sha_annex (BIP 341) ---
+    if annex is not None:
+        preimage += hashlib.sha256(_compact_size(len(annex)) + annex).digest()
 
     # --- SIGHASH_SINGLE: sha of this output ---
     if sighash_single:
         txout = tx.outputs[txin_index]
         amount_bytes = struct.pack("<Q", txout.amount)
         script_bytes = txout.script_pubkey.to_bytes()
-        blob = amount_bytes + struct.pack("B", len(script_bytes)) + script_bytes
+        blob = amount_bytes + _compact_size(len(script_bytes)) + script_bytes
         preimage += hashlib.sha256(blob).digest()
 
     # --- Script-path extension (BIP 342) ---
