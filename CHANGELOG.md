@@ -2,6 +2,10 @@
 
 All notable changes to btcaaron.
 
+## 0.4.1 — unreleased
+
+- **Output scripts read from a PSBT are kept byte for byte.** They used to be parsed and written again, which changed scripts with non-minimal pushes, truncated pushes or operations that bitcoin-utils does not know. btcaaron then signed a transaction that differed from the one in the PSBT. Standard address types and minimally encoded OP_RETURN outputs were not affected. Versions 0.3.0 and 0.4.0 have the error; earlier ones were not checked. `Script.from_hex` had the same problem.
+
 ## 0.4.0 — 2026-12-26
 
 Read before upgrading:

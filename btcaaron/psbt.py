@@ -9,6 +9,8 @@ import base64
 import struct
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
+from .script.script import ExactScript
+
 if TYPE_CHECKING:
     from .key import Key
 
@@ -314,9 +316,8 @@ def _parse_unsigned_tx(data: bytes) -> dict:
 
 def _bu_tx(parsed: dict):
     from bitcoinutils.transactions import Transaction, TxInput, TxOutput
-    from bitcoinutils.script import Script
     txins = [TxInput(t, v, sequence=seq) for t, v, seq in parsed["inputs"]]
-    txouts = [TxOutput(a, Script.from_raw(spk.hex()) if spk else Script([])) for a, spk in parsed["outputs"]]
+    txouts = [TxOutput(a, ExactScript(spk)) for a, spk in parsed["outputs"]]
     tx = Transaction(txins, txouts, locktime=parsed["locktime"], version=parsed["version"],
                      has_segwit=True)
     return tx
@@ -474,7 +475,6 @@ def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
     sighash: one of the SIGHASH_* values (ANYONECANPAY may be OR'ed in);
     default is PSBT_IN_SIGHASH_TYPE if present, else SIGHASH_DEFAULT.
     """
-    from bitcoinutils.script import Script
     from .tree import tapmath
 
     psbtin = inputs[index]
@@ -486,10 +486,7 @@ def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
             raise ValueError("Taproot signing needs the witness UTXO of every input")
         amt, spk = inp.witness_utxo
         amounts.append(amt)
-        try:
-            script_pub_keys.append(Script.from_raw(spk.hex(), has_segwit=True))
-        except Exception:
-            script_pub_keys.append(Script([spk.hex()]))
+        script_pub_keys.append(ExactScript(spk))
 
     xonly = bytes.fromhex(key.xonly)
     leaves = [l for l in _leaf_scripts(psbtin) if b"\x20" + xonly in l[0]]
@@ -504,7 +501,7 @@ def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
         if psbtin._tapleaf_script_obj is not None and psbtin.tap_leaf_script == leaves[0]:
             tapleaf = psbtin._tapleaf_script_obj
         else:
-            tapleaf = Script.from_raw(script_bytes.hex(), has_segwit=True)
+            tapleaf = ExactScript(script_bytes)
         sig = key._sign_taproot_input(
             tx, index, script_pub_keys, amounts,
             script_path=True, tapleaf_script=tapleaf, tweak=False, sighash=sighash)
@@ -949,7 +946,6 @@ class PsbtV2:
     def _build_tx(self, fill_witnesses: bool = True):
         """Build bitcoinutils Transaction from v2 maps. For signing, use fill_witnesses=False."""
         from bitcoinutils.transactions import Transaction, TxInput, TxOutput, TxWitnessInput
-        from bitcoinutils.script import Script
 
         txins = []
         for inp in self.inputs:
@@ -960,11 +956,7 @@ class PsbtV2:
             txins.append(txin)
         txouts = []
         for out in self.outputs:
-            try:
-                spk = Script.from_raw(out.script_pubkey.hex(), has_segwit=True)
-            except Exception:
-                spk = Script([out.script_pubkey.hex()])
-            txouts.append(TxOutput(out.amount, spk))
+            txouts.append(TxOutput(out.amount, ExactScript(out.script_pubkey)))
         tx = Transaction(txins, txouts, has_segwit=True)
         while len(tx.witnesses) < len(tx.inputs):
             tx.witnesses.append(TxWitnessInput([]))

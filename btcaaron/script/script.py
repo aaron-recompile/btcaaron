@@ -6,6 +6,36 @@ Wrapper for Bitcoin scripts with helper methods.
 
 from typing import List
 
+from bitcoinutils.script import Script as _BUScript
+
+
+class ExactScript(_BUScript):
+    """A bitcoin-utils Script that serializes to the bytes it was read from.
+
+    bitcoin-utils parses a script into operations and writes them out again.
+    That changes scripts with non-minimal pushes, truncated pushes or
+    operations it does not know, and with them the transaction id and the
+    signature message.
+    """
+
+    def __init__(self, raw: bytes):
+        self.raw = bytes(raw)
+        try:
+            ops = _BUScript.from_raw(self.raw.hex(), has_segwit=True).script if self.raw else []
+        except Exception:
+            ops = [self.raw.hex()]
+        super().__init__(ops)
+
+    @classmethod
+    def copy(cls, script: "ExactScript") -> "ExactScript":
+        return cls(script.raw)
+
+    def to_bytes(self) -> bytes:
+        return self.raw
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _BUScript) and self.to_bytes() == other.to_bytes()
+
 
 class Script:
     """
@@ -53,8 +83,7 @@ class Script:
         Args:
             hex_str: Raw script hex
         """
-        from bitcoinutils.script import Script as BUScript
-        return cls(BUScript.from_raw(hex_str))
+        return cls(ExactScript(bytes.fromhex(hex_str)))
     
     def to_hex(self) -> str:
         """Get script as hex string."""
