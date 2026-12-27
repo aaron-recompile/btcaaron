@@ -11,7 +11,7 @@ If you find btcaaron useful, a GitHub star is appreciated.
 
 ## Current Status
 
-**v0.4.0** — Taproot tree building, script-path and key-path spending, signature-message access, BIP 118 / BIP 446 hashing, Bitcoin Inquisition script templates and PSBT v0/v2 are implemented and tested, including against BIP 341 and Bitcoin Inquisition reference vectors.  
+**v0.4.1** — Taproot tree building, script-path and key-path spending, signature-message access, BIP 118 / BIP 446 hashing, Bitcoin Inquisition script templates and PSBT v0/v2 are implemented and tested, including against BIP 341 and Bitcoin Inquisition reference vectors.  
 The covenant opcodes it targets are draft proposals that are active only on Bitcoin Inquisition signet, so the API tracks those drafts and may change between minor versions.
 
 ## Features
@@ -26,7 +26,7 @@ Production-tested on testnet with real transactions:
 - Broadcast to Blockstream / Mempool endpoints
 - Developer helpers (`WIFKey`, `quick_transfer`)
 
-### Available Now (v0.2.x–0.4.0)
+### Available Now (v0.2.x–0.4.1)
 
 Testnet-verified with real transactions (780 automated tests, including BIP 341 and Bitcoin Inquisition reference vectors; CI runs them on Python 3.10–3.12):
 
@@ -99,7 +99,7 @@ python -m pip install -e .
 btcaaron-doctor
 ```
 
-## Quick Start (v0.4.0)
+## Quick Start (v0.4.1)
 
 *Taproot-native API — core features available now.*
 
@@ -235,7 +235,7 @@ See [DESIGN.md](./DESIGN.md) for architecture details and development roadmap.
   - default call blocks mainnet broadcast unless `allow_mainnet=True`
   - `dry_run=True` is available for no-side-effect routing checks
   - recommended smoke script: `python3 examples/core_test/scenarios/mainnet_readiness_smoke.py`
-- **v0.4.0 Status**: the features above are implemented and tested on testnet, regtest and Bitcoin Inquisition signet; mainnet use remains experimental and guarded.
+- **v0.4.1 Status**: the features above are implemented and tested on testnet, regtest and Bitcoin Inquisition signet; mainnet use remains experimental and guarded.
 
 ## Acknowledgments
 
