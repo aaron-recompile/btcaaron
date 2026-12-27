@@ -1,6 +1,6 @@
 # btcaaron API reference
 
-Generated from the docstrings of btcaaron 0.3.0 (`tools/gen_api.py`). Everything listed is importable from the top-level `btcaaron` package unless a module path is shown.
+Generated from the docstrings of btcaaron 0.4.0 (`tools/gen_api.py`). Everything listed is importable from the top-level `btcaaron` package unless a module path is shown.
 
 ## Keys
 
@@ -31,7 +31,7 @@ Decode WIF and return 32-byte raw private key bytes.
 
 ## Taproot trees and programs
 
-### `class TapTree(internal_key: btcaaron.key.Key, network: str = 'testnet')`
+### `class TapTree(internal_key: btcaaron.key.Key, network: str = 'testnet', *, shape: str = 'pairwise')`
 
 Taproot Script Tree Builder (Mutable)
 
@@ -44,11 +44,12 @@ Taproot Script Tree Builder (Mutable)
 - `multisig(self, threshold: int, keys: List[btcaaron.key.Key], *, label: str = None) -> 'TapTree'`: Add an N-of-M multisig leaf (Tapscript style with CHECKSIGADD).
 - `timelock(self, *, blocks: int = None, timestamp: int = None, then: btcaaron.key.Key, label: str = None) -> 'TapTree'`: Add a CSV (relative) timelock leaf.
 
-### `class TaprootProgram(internal_key: btcaaron.key.Key, leaves: List[dict], network: str)`
+### `class TaprootProgram(internal_key: btcaaron.key.Key, leaves: List[dict], network: str, chain: Optional[str] = None, shape: str = 'pairwise')`
 
 Frozen Taproot Script Tree (Immutable)
 
 - `address` (property): Bech32m P2TR address of this program for its network.
+- `chain` (property): Chain the program was built for: mainnet | testnet3 | testnet4 | testnet5 | signet | regtest.
 - `control_block(self, label_or_index: Union[str, int]) -> str`: Control block (hex) proving the given leaf's membership in the tree (BIP 341).
 - `explain(self)`: Structured explanation of the program (keys, leaves, scripts, address derivation).
 - `internal_key` (property): x-only internal key (hex) before the Taproot tweak.
@@ -59,6 +60,7 @@ Frozen Taproot Script Tree (Immutable)
 - `merkle_root_bytes(self) -> bytes`: Return 32-byte merkle root for PSBT (BIP 371). Key-path with no tree: 32 zero bytes. Script-path or key-path with tree: computed root.
 - `network` (property): Normalized network label: mainnet | testnet | regtest.
 - `num_leaves` (property): Number of script leaves (0 for a key-path-only program).
+- `shape` (property): Tree shape name: "pairwise" (default) or "balanced" (see TapTree).
 - `spend(self, label_or_index: Union[str, int]) -> 'SpendBuilder'`: Start a script-path spend of the given leaf; returns a SpendBuilder.
 - `spend_per_input(self, labels: Sequence[Union[str, int]]) -> 'SpendBuilder'`: Script-path spend with a different leaf per input (e.g. BIP119 n_in per index).
 - `visualize(self) -> str`: ASCII drawing of the script tree with leaf labels.
@@ -94,7 +96,7 @@ Transaction Spend Builder (Mutable)
 
 Built Transaction (Immutable)
 
-- `broadcast(self, *, provider: str = 'auto', explain: bool = False, allow_mainnet: bool = False, dry_run: bool = False) -> str`: Broadcast transaction to the network.
+- `broadcast(self, *, provider: str = 'auto', explain: bool = False, allow_mainnet: bool = False, dry_run: bool = False, rpc=None) -> str`: Broadcast transaction to the network.
 - `broadcast_plan(self, provider: str = 'auto') -> Dict[str, object]`: Return a side-effect-free plan for broadcast routing.
 - `explain(self) -> 'TransactionExplanation'`: Get structured explanation of this transaction.
 - `fee` (property): Transaction fee in satoshis
@@ -188,7 +190,7 @@ Single-leaf Taproot program: ``inq_internalkey_csfs_script()``.
 
 ## Signature messages (BIP 341 / BIP 118)
 
-### `compute_sigmsg_preimage(tx: 'Transaction', txin_index: 'int', script_pubkeys: 'Sequence[Script]', amounts: 'Sequence[int]', *, ext_flag: 'int' = 0, script: 'Optional[Script]' = None, leaf_ver: 'int' = 192, sighash: 'int' = 0) -> 'bytes'`
+### `compute_sigmsg_preimage(tx: 'Transaction', txin_index: 'int', script_pubkeys: 'Sequence[Script]', amounts: 'Sequence[int]', *, ext_flag: 'int' = 0, script: 'Optional[Script]' = None, leaf_ver: 'int' = 192, sighash: 'int' = 0, annex: 'Optional[bytes]' = None) -> 'bytes'`
 
 Build the BIP 341 SigMsg preimage (the data before ``TaggedHash``).
 
@@ -218,8 +220,8 @@ Partially Signed Bitcoin Transaction (BIP 174 + BIP 371 Taproot).
 
 - `extract_transaction(self)`: Return the finalized transaction.
 - `finalize(self) -> None`: Build final witnesses.
-- `from_base64(b64: str) -> 'Psbt'`: Decode PSBT from base64 string.
-- `sign_with(self, key: 'Key', input_index: int = 0) -> None`: Add Taproot signature for input.
+- `from_base64(b64: str) -> 'Psbt'`: Decode a PSBTv0 from base64 (BIP 174). Fields btcaaron does not use are kept.
+- `sign_with(self, key: 'Key', input_index: int = 0, *, keypath: Optional[bool] = None, sighash: Optional[int] = None) -> None`: Add a Taproot signature for an input (see _sign_input for path, sighash and checks).
 - `to_base64(self) -> str`: Encode PSBT to base64.
 - `to_v2(self) -> 'PsbtV2'`: Convert v0 PSBT to v2 (BIP 370) format.
 
@@ -236,10 +238,10 @@ PSBT Version 2 (BIP 370).
 - `add_output(self, amount_sats: int, script_pubkey: bytes) -> 'PsbtV2'`: Add an output (incremental construction). amount_sats > 0; script_pubkey: raw bytes.
 - `extract_transaction(self)`: Assemble bitcoinutils Transaction from v2 maps.
 - `finalize(self) -> None`: Build final witnesses (same logic as Psbt.finalize).
-- `from_base64(b64: str) -> 'PsbtV2'`: Decode PSBT v2 from base64.
+- `from_base64(b64: str) -> 'PsbtV2'`: Decode a PSBTv2 (BIP 370) from base64. Fields btcaaron does not use are kept.
 - `from_psbt_v0(psbt: btcaaron.psbt.Psbt) -> 'PsbtV2'`: Create PsbtV2 from a v0 Psbt.
 - `from_v0_base64(b64: str) -> 'PsbtV2'`: Parse v0 PSBT from base64, return as PsbtV2. For interop with v0-only tools.
-- `sign_with(self, key: 'Key', input_index: int = 0) -> None`: Add Taproot signature for input (same logic as Psbt.sign_with).
+- `sign_with(self, key: 'Key', input_index: int = 0, *, keypath: Optional[bool] = None, sighash: Optional[int] = None) -> None`: Add a Taproot signature for an input (same rules as Psbt.sign_with).
 - `to_base64(self) -> str`: Encode PSBT v2 to base64.
 
 ### `class PsbtV2Input()`

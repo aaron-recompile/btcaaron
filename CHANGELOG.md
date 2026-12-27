@@ -2,8 +2,18 @@
 
 All notable changes to btcaaron. Versions follow the releases published on PyPI.
 
-## Unreleased
+## 0.4.0 — unreleased
 
+Read before upgrading:
+
+- **Addresses change for some trees.** Trees of 3, 5, 6, 7 … standard leaves get a new address. Rebuild the old one with `TapTree(..., shape="balanced")` to spend existing outputs.
+- **PSBTv2 files saved by 0.3.0 or earlier** read back with the previous txid reversed. Create them again.
+
+Changes:
+
+- **Fixed signatures over scripts of 253 bytes or more.** `compute_sigmsg_preimage`, the BIP 118 message and PSBT signing wrote script lengths as one byte. For 253–255 bytes the signature was invalid; from 256 bytes signing raised an error. Taproot signing now uses `btcaaron.sigmsg` instead of the bitcoin-utils 0.7.3 digest, which has the same bug. `SpendBuilder` transactions pay to addresses only and were not affected. The test spends such transactions in regtest blocks checked by Bitcoin Core.
+- **BIP 360 Pay-to-Merkle-Root (P2MR)**, the draft output type without a key path: `btcaaron.tree.p2mr` builds the Merkle root, address and control block; `btcaaron.p2mr_spend` has the signature message, a signer for tests and a validator for one input that runs a small subset of tapscript. Checked against the three BIP 360 vector files. P2MR is not active on any public network that btcaaron supports.
+- `compute_sigmsg_preimage(..., annex=)` commits to an annex.
 - **One tree shape.** Trees used to be built two ways: with any `RawScript` leaf, neighbours were paired bottom-up; otherwise the list was split in half recursively. For 3, 5, 6, 7 … leaves the same scripts gave different addresses. Every tree now uses the bottom-up shape ("pairwise"), which is what the on-chain Inquisition examples (e.g. the Braidpool RCA tree) use, so `RawScript` trees keep their addresses. **Trees of 3, 5, 6, 7 … standard leaves get new addresses**; `TapTree(..., shape="balanced")` rebuilds the 0.2.2–0.3.0 address to spend existing outputs. Trees of 1, 2, 4, 8 … leaves are unchanged.
 - Root, control blocks and address are computed by `tapmath` for every tree; bitcoin-utils is only used for signing.
 - Control blocks of tapscript v2 (`0xc2`) leaves now carry the leaf version; they said `0xc0`.
