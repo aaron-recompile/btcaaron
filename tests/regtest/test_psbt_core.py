@@ -199,3 +199,28 @@ def test_refuses_core_psbt_with_wrong_merkle_root(node):
     psbt.inputs[0].tap_merkle_root = other.merkle_root_bytes()
     with pytest.raises(ValueError, match="do not match the output key"):
         psbt.sign_with(a, 0, keypath=True)
+
+
+# scriptPubKey sizes around the one-byte / three-byte compact-size boundary
+@pytest.mark.parametrize("data_len,spk_len", [(249, 252), (250, 253), (253, 256), (400, 404)])
+@pytest.mark.parametrize("path", ["keypath", "scriptpath"])
+def test_core_accepts_long_output_script(node, path, data_len, spk_len):
+    """Signatures over an output script of 253 bytes or more are valid in a block."""
+    from btcaaron.psbt import Psbt
+    a, b = Key.generate("regtest"), Key.generate("regtest")
+    program = TapTree(internal_key=a, network="regtest").checksig(b, label="b").build()
+    txid, vout, sats = node.fund(program.address, FUND)
+    core = node.rpc("createpsbt", [{"txid": txid, "vout": vout}],
+                    [{node.wallet("getnewaddress"): 40_000 / 1e8}, {"data": "ab" * data_len}])
+    tx = node.rpc("decodepsbt", core)["tx"]
+    assert len(tx["vout"][1]["scriptPubKey"]["hex"]) // 2 == spk_len
+    psbt = Psbt.from_base64(core)
+    donor = (program.keypath() if path == "keypath" else program.spend("b"))
+    donor = donor.from_utxo(txid, vout, sats=sats).to(node.wallet("getnewaddress"), SEND).to_psbt()
+    psbt.inputs[0] = donor.inputs[0]
+    psbt.sign_with(a if path == "keypath" else b, 0)
+    done = node.rpc("finalizepsbt", psbt.to_base64())
+    assert done["complete"]
+    # generateblock checks consensus only, so relay limits on OP_RETURN size do not matter
+    block = node.rpc("generateblock", node.wallet("getnewaddress"), [done["hex"]])["hash"]
+    assert len(node.rpc("getblock", block)["tx"]) == 2

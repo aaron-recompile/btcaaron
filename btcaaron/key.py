@@ -310,6 +310,32 @@ class Key:
     def __hash__(self) -> int:
         return hash(self.xonly)
 
+    def _sign_taproot_input(
+        self,
+        tx,
+        txin_index: int,
+        utxo_scripts: list,
+        amounts: list[int],
+        script_path: bool = False,
+        tapleaf_script=None,
+        tapleaf_scripts=None,
+        sighash: int = 0x00,
+        tweak: bool = True,
+    ) -> str:
+        """
+        BIP 341/342 signature for one input, as hex.
+
+        Same arguments as bitcoin-utils' ``PrivateKey.sign_taproot_input``, but the
+        digest comes from :mod:`btcaaron.sigmsg`: bitcoin-utils 0.7.3 writes script
+        lengths as one byte, which is wrong for scripts of 253 bytes or more.
+        """
+        from .sigmsg import compute_sigmsg_digest
+
+        kwargs = {"ext_flag": 1, "script": tapleaf_script} if script_path else {}
+        digest = compute_sigmsg_digest(
+            tx, txin_index, utxo_scripts, amounts, sighash=sighash, **kwargs)
+        return self._private_key._sign_taproot_input(digest, sighash, tapleaf_scripts, tweak)
+
     def sign_taproot_script_bip118(
         self,
         tx,

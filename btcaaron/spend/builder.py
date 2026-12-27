@@ -393,7 +393,7 @@ class SpendBuilder:
         
         # Sign each program input
         for i in range(len(self._utxos)):
-            sig = key._internal.sign_taproot_input(
+            sig = key._sign_taproot_input(
                 tx, i,
                 script_pub_keys,
                 amounts,
@@ -407,7 +407,7 @@ class SpendBuilder:
         for j, (_txid, _vout, _sats, _spk, sign_key, tweak) in enumerate(self._external_inputs):
             idx = ext_offset + j
             if sign_key is not None:
-                sig = sign_key._internal.sign_taproot_input(
+                sig = sign_key._sign_taproot_input(
                     tx, idx,
                     script_pub_keys,
                     amounts,
@@ -494,7 +494,7 @@ class SpendBuilder:
                 if not self._signatures:
                     raise BuildError("CHECKSIG requires .sign(key)")
                 key = self._signatures[0]
-                sig = key._internal.sign_taproot_input(
+                sig = key._sign_taproot_input(
                     tx, input_idx,
                     script_pub_keys,
                     amounts,
@@ -538,7 +538,7 @@ class SpendBuilder:
                 if not self._signatures:
                     raise BuildError("INSCRIPTION requires .sign(key)")
                 key = self._signatures[0]
-                sig = key._internal.sign_taproot_input(
+                sig = key._sign_taproot_input(
                     tx, input_idx,
                     script_pub_keys,
                     amounts,
@@ -554,7 +554,7 @@ class SpendBuilder:
                 pubkeys = leaf.params["pubkeys"]
                 sigs_by_pubkey = {}
                 for key in self._signatures:
-                    sig = key._internal.sign_taproot_input(
+                    sig = key._sign_taproot_input(
                         tx, input_idx,
                         script_pub_keys,
                         amounts,
@@ -571,7 +571,7 @@ class SpendBuilder:
                 if not self._signatures:
                     raise BuildError("CSV_TIMELOCK requires .sign(key)")
                 key = self._signatures[0]
-                sig = key._internal.sign_taproot_input(
+                sig = key._sign_taproot_input(
                     tx, input_idx,
                     script_pub_keys,
                     amounts,
@@ -597,7 +597,7 @@ class SpendBuilder:
         for j, (_txid, _vout, _sats, _spk, sign_key, tweak) in enumerate(self._external_inputs):
             idx = ext_offset + j
             if sign_key is not None:
-                sig = sign_key._internal.sign_taproot_input(
+                sig = sign_key._sign_taproot_input(
                     tx, idx,
                     script_pub_keys,
                     amounts,

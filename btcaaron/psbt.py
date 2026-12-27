@@ -505,7 +505,7 @@ def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
             tapleaf = psbtin._tapleaf_script_obj
         else:
             tapleaf = Script.from_raw(script_bytes.hex(), has_segwit=True)
-        sig = key._internal.sign_taproot_input(
+        sig = key._sign_taproot_input(
             tx, index, script_pub_keys, amounts,
             script_path=True, tapleaf_script=tapleaf, tweak=False, sighash=sighash)
         leaf_hash = tapmath.tapleaf_hash(script_bytes, control_block[0] & 0xFE)
@@ -516,7 +516,7 @@ def _sign_input(inputs: List["PsbtInput"], tx, key: "Key", index: int,
     _check_commitment(psbtin, index, None)
     scripts_for_tweak = (getattr(psbtin, '_tapleaf_scripts_for_tweak', None)
                          or psbtin.tap_merkle_root or [])
-    sig = key._internal.sign_taproot_input(
+    sig = key._sign_taproot_input(
         tx, index, script_pub_keys, amounts,
         script_path=False, tapleaf_scripts=scripts_for_tweak, sighash=sighash)
     psbtin.tap_key_sig = sig if isinstance(sig, bytes) else bytes.fromhex(sig)

@@ -57,7 +57,7 @@ def _sha_outputs(tx: Transaction) -> bytes:
     for txout in tx.outputs:
         amount_bytes = struct.pack("<Q", txout.amount)
         script_bytes = txout.script_pubkey.to_bytes()
-        h += amount_bytes + struct.pack("B", len(script_bytes)) + script_bytes
+        h += amount_bytes + prepend_compact_size(script_bytes)
     return hashlib.sha256(h).digest()
 
 
@@ -65,7 +65,7 @@ def _sha_single_output(tx: Transaction, txin_index: int) -> bytes:
     txout = tx.outputs[txin_index]
     amount_bytes = struct.pack("<Q", txout.amount)
     script_bytes = txout.script_pubkey.to_bytes()
-    blob = amount_bytes + struct.pack("B", len(script_bytes)) + script_bytes
+    blob = amount_bytes + prepend_compact_size(script_bytes)
     return hashlib.sha256(blob).digest()
 
 
